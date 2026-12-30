@@ -31,7 +31,16 @@ yarn-error.*
 *.pem
 
 # local env files
+.env
 .env*.local
+
+# Android release signing & artifacts
+keystore/
+*.keystore
+keystore.properties
+release-apks/
+*.apk
+*.aab
 
 # typescript
 *.tsbuildinfo
