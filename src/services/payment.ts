@@ -115,7 +115,7 @@ export async function processPlanPayment({
         amount: sub.amount,
         currency: sub.currency || 'INR',
         name: 'Gym Trainer',
-        description: `${plan.name} (30-Day AutoPay)`,
+        description: `${plan.name} (Monthly AutoPay)`,
         subscription_id: sub.subscription_id,
         recurring: true,
         prefill: {
@@ -222,7 +222,7 @@ export async function processPlanPayment({
       amount: order.amount,
       currency: order.currency || 'INR',
       name: 'Gym Trainer',
-      description: `${plan.name} (30 Days)`,
+      description: `${plan.name} (Monthly)`,
       order_id: order.order_id,
       prefill: {
         name: prefill.name || '',

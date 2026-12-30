@@ -66,7 +66,7 @@ export default function ProfileScreen() {
       await updateUserMetrics(user.uid, profile, {
         [field]: parsedValue,
       });
-      await refreshProfile();
+      void refreshProfile(true);
       setEditingField(null);
     } catch (error) {
       Alert.alert(

@@ -35,7 +35,7 @@ type HomeSideDrawerProps = {
   cancellingAutopay?: boolean;
 };
 
-export function HomeSideDrawer({
+export const HomeSideDrawer = React.memo(function HomeSideDrawer({
   visible,
   onClose,
   displayName,
@@ -67,7 +67,7 @@ export function HomeSideDrawer({
       }
       Animated.timing(progress, {
         toValue: 1,
-        duration: 240,
+        duration: 165,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }).start();
@@ -77,7 +77,7 @@ export function HomeSideDrawer({
     if (mountedRef.current) {
       Animated.timing(progress, {
         toValue: 0,
-        duration: 200,
+        duration: 135,
         easing: Easing.in(Easing.cubic),
         useNativeDriver: true,
       }).start(({ finished }) => {
@@ -117,6 +117,7 @@ export function HomeSideDrawer({
         </Animated.View>
 
         <Animated.View
+          renderToHardwareTextureAndroid
           style={[
             styles.drawer,
             {
@@ -202,7 +203,7 @@ export function HomeSideDrawer({
       </View>
     </Modal>
   );
-}
+});
 
 function DrawerLink({
   icon,

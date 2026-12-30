@@ -24,7 +24,7 @@ import { isValidOtp } from '@/utils/validation';
 
 export default function HistoryScreen() {
   const router = useRouter();
-  const { user, subscriptionState, refreshProfile } = useAuth();
+  const { user, profile, subscriptionState, refreshProfile } = useAuth();
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -165,9 +165,13 @@ export default function HistoryScreen() {
         <Card style={styles.unsubCard}>
           <View style={styles.unsubRow}>
             <View style={styles.unsubInfo}>
-              <Text style={styles.unsubTitle}>Active Membership</Text>
+              <Text style={styles.unsubTitle}>
+                Active Membership {profile?.subscription?.autoPay ? '• AutoPay On' : '• Manual'}
+              </Text>
               <Text style={styles.unsubDesc}>
-                Need to cancel? Requires 6-digit email OTP verification.
+                {profile?.subscription?.autoPay
+                  ? 'AutoPay is active. You can cancel AutoPay from Plans or Member Hub.'
+                  : 'Need to cancel? Requires 6-digit email OTP verification.'}
               </Text>
             </View>
             <AppButton
@@ -220,10 +224,13 @@ export default function HistoryScreen() {
                     <Text style={styles.txnAmount}>
                       {formatCurrencyINR(txn.amount)}
                     </Text>
-                    <Badge
-                      label={txn.status || 'unknown'}
-                      tone={isSuccess ? 'success' : 'neutral'}
-                    />
+                    <View style={styles.txnBadges}>
+                      {txn.autoPay ? <Badge label="AutoPay" tone="accent" /> : null}
+                      <Badge
+                        label={txn.status || 'unknown'}
+                        tone={isSuccess ? 'success' : 'neutral'}
+                      />
+                    </View>
                   </View>
                 </View>
 
@@ -410,6 +417,10 @@ const styles = StyleSheet.create({
   },
   txnRight: {
     alignItems: 'flex-end',
+    gap: 6,
+  },
+  txnBadges: {
+    flexDirection: 'row',
     gap: 6,
   },
   txnAmount: {

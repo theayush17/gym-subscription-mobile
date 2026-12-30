@@ -125,7 +125,7 @@ export default function PaymentCheckoutScreen() {
         <View style={styles.planHeader}>
           <View>
             <Text style={styles.planName}>{plan.name}</Text>
-            <Text style={styles.planDuration}>30-day full access</Text>
+            <Text style={styles.planDuration}>Monthly full access</Text>
           </View>
           <Badge label={`Plan ${plan.label}`} tone="accent" />
         </View>
@@ -149,9 +149,9 @@ export default function PaymentCheckoutScreen() {
       <Card style={styles.autopayCard}>
         <View style={styles.autopayRow}>
           <View style={styles.autopayText}>
-            <Text style={styles.autopayTitle}>Enable AutoPay (30-Day Renewal)</Text>
+            <Text style={styles.autopayTitle}>Enable AutoPay (Monthly Renewal)</Text>
             <Text style={styles.autopaySub}>
-              Automatically renew via UPI AutoPay / Card every 30 days. Cancel anytime.
+              Automatically renew via UPI AutoPay / Card every month. Cancel anytime.
             </Text>
           </View>
           <Switch
@@ -175,7 +175,7 @@ export default function PaymentCheckoutScreen() {
         <AppButton
           title={
             autoPay
-              ? `Subscribe with AutoPay (${plan.price}/30d)`
+              ? `Subscribe with AutoPay (${plan.price}/month)`
               : `Pay ${plan.price} Once with Razorpay`
           }
           onPress={() => void handlePayNow()}

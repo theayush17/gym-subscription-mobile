@@ -528,11 +528,28 @@ export async function scheduleDowngradeSubscription(
   return updatedSubscription;
 }
 
-export async function fetchVisibleContent(): Promise<ContentItem[]> {
+const CONTENT_CACHE_TTL_MS = 60_000;
+let cachedVisibleContent: ContentItem[] | null = null;
+let cachedVisibleContentAt = 0;
+
+export function invalidateVisibleContentCache(): void {
+  cachedVisibleContent = null;
+  cachedVisibleContentAt = 0;
+}
+
+export async function fetchVisibleContent(forceRefresh = false): Promise<ContentItem[]> {
+  if (
+    !forceRefresh &&
+    cachedVisibleContent &&
+    Date.now() - cachedVisibleContentAt < CONTENT_CACHE_TTL_MS
+  ) {
+    return cachedVisibleContent;
+  }
+
   const db = getFirebaseDb();
   const snapshot = await getDocs(collection(db, 'content'));
 
-  return snapshot.docs
+  const list = snapshot.docs
     .map((d) => ({
       id: d.id,
       ...(d.data() as Omit<ContentItem, 'id'>),
@@ -543,6 +560,10 @@ export async function fetchVisibleContent(): Promise<ContentItem[]> {
       const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
       return timeB - timeA;
     });
+
+  cachedVisibleContent = list;
+  cachedVisibleContentAt = Date.now();
+  return list;
 }
 
 export async function fetchUserTransactions(uid: string): Promise<TransactionRecord[]> {
@@ -691,6 +712,7 @@ export async function createContentAdmin(input: AdminContentInput): Promise<void
     bmiCategory: input.bmiCategory,
     createdAt: new Date().toISOString(),
   });
+  invalidateVisibleContentCache();
 }
 
 export async function updateContentAdmin(
@@ -714,11 +736,13 @@ export async function updateContentAdmin(
     },
     { merge: true }
   );
+  invalidateVisibleContentCache();
 }
 
 export async function deleteContentAdmin(id: string): Promise<void> {
   const db = getFirebaseDb();
   await deleteDoc(doc(db, 'content', id));
+  invalidateVisibleContentCache();
 }
 
 export async function seedDemoContentAdmin(): Promise<{
@@ -769,6 +793,8 @@ export async function seedDemoContentAdmin(): Promise<{
     }
     await batch.commit();
   }
+
+  invalidateVisibleContentCache();
 
   return {
     created: toInsert.length,

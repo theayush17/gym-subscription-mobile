@@ -24,7 +24,10 @@ type AuthContextValue = {
   firebaseReady: boolean;
   subscriptionState: SubscriptionState;
   isAdmin: boolean;
-  refreshProfile: () => Promise<UserProfile | null>;
+  refreshProfile: (silent?: boolean) => Promise<UserProfile | null>;
+  patchProfileLocal: (
+    updater: (prev: UserProfile | null) => UserProfile | null
+  ) => void;
 };
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -38,30 +41,49 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authLoading, setAuthLoading] = useState<boolean>(firebaseReady);
   const [profileLoading, setProfileLoading] = useState<boolean>(false);
 
-  const loadProfile = useCallback(async (uid: string, forceServer = true) => {
-    setProfileLoading(true);
-    try {
-      const nextProfile = await fetchUserProfile(uid, forceServer);
-      setProfile(nextProfile);
-      return nextProfile;
-    } catch {
-      setProfile(null);
-      return null;
-    } finally {
-      setProfileLoading(false);
-    }
-  }, []);
+  const loadProfile = useCallback(
+    async (uid: string, forceServer = true, silent = false) => {
+      if (!silent) {
+        setProfileLoading(true);
+      }
+      try {
+        const nextProfile = await fetchUserProfile(uid, forceServer);
+        setProfile(nextProfile);
+        return nextProfile;
+      } catch {
+        if (!silent) {
+          setProfile(null);
+        }
+        return null;
+      } finally {
+        if (!silent) {
+          setProfileLoading(false);
+        }
+      }
+    },
+    []
+  );
 
-  const refreshProfile = useCallback(async () => {
-    const auth = tryGetFirebaseAuth();
-    const uid = auth?.currentUser?.uid;
-    if (!uid) {
-      setProfile(null);
-      setProfileLoading(false);
-      return null;
-    }
-    return loadProfile(uid, true);
-  }, [loadProfile]);
+  const refreshProfile = useCallback(
+    async (silent = false) => {
+      const auth = tryGetFirebaseAuth();
+      const uid = auth?.currentUser?.uid;
+      if (!uid) {
+        setProfile(null);
+        setProfileLoading(false);
+        return null;
+      }
+      return loadProfile(uid, true, silent);
+    },
+    [loadProfile]
+  );
+
+  const patchProfileLocal = useCallback(
+    (updater: (prev: UserProfile | null) => UserProfile | null) => {
+      setProfile((prev) => updater(prev));
+    },
+    []
+  );
 
   useEffect(() => {
     if (!firebaseReady) {
@@ -120,11 +142,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       subscriptionState: getSubscriptionState(profile?.subscription),
       isAdmin,
       refreshProfile,
+      patchProfileLocal,
     }),
     [
       authLoading,
       firebaseReady,
       isAdmin,
+      patchProfileLocal,
       profile,
       profileLoading,
       refreshProfile,

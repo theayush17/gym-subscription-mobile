@@ -1,7 +1,38 @@
-import { Platform } from 'react-native';
+import { PermissionsAndroid, Platform } from 'react-native';
 import { Pedometer } from 'expo-sensors';
 
-export type StepSensorStatus = 'live' | 'ios_synced' | 'unavailable';
+export type StepSensorStatus =
+  | 'live'
+  | 'ios_synced'
+  | 'permission_denied'
+  | 'unavailable';
+
+export async function requestStepSensorPermission(): Promise<boolean> {
+  if (Platform.OS === 'web') return false;
+
+  try {
+    if (Platform.OS === 'android' && Number(Platform.Version) >= 29) {
+      const result = await PermissionsAndroid.request(
+        PermissionsAndroid.PERMISSIONS.ACTIVITY_RECOGNITION,
+        {
+          title: 'Physical Activity Permission',
+          message:
+            'Allow Gym Trainer to read your phone motion sensor for automatic daily step tracking.',
+          buttonPositive: 'Allow',
+          buttonNegative: 'Cancel',
+        }
+      );
+      if (result !== PermissionsAndroid.RESULTS.GRANTED) {
+        return false;
+      }
+    }
+
+    const perm = await Pedometer.requestPermissionsAsync();
+    return perm.status === 'granted';
+  } catch {
+    return false;
+  }
+}
 
 export async function startDevicePedometer({
   onTodayTotal,
@@ -20,9 +51,9 @@ export async function startDevicePedometer({
       return { status: 'unavailable', cleanup: () => {} };
     }
 
-    const perm = await Pedometer.requestPermissionsAsync();
-    if (perm.status !== 'granted') {
-      return { status: 'unavailable', cleanup: () => {} };
+    const granted = await requestStepSensorPermission();
+    if (!granted) {
+      return { status: 'permission_denied', cleanup: () => {} };
     }
 
     let status: StepSensorStatus = 'live';

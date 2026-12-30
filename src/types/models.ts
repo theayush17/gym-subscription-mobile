@@ -6,6 +6,8 @@ export type DietPreference = 'veg' | 'non_veg' | 'eggetarian';
 export type DailyLog = {
   date: string;
   waterGlasses: number;
+  waterGoal?: number;
+  waterIntakeTimes?: string[];
   stepsCount: number;
   sleepHours: number;
   completedContentIds: string[];
@@ -83,6 +85,7 @@ export type NotificationPrefs = {
   workoutReminder: boolean;
   workoutTime: string;
   mealHydrationReminder: boolean;
+  waterReminderTimes?: string[];
   expiryAlert: boolean;
 };
 
@@ -174,6 +177,8 @@ export type TransactionRecord = {
   planId: string;
   amount: number;
   paymentId?: string;
+  subscriptionId?: string;
+  autoPay?: boolean;
   status: string;
   createdAt: string;
 };

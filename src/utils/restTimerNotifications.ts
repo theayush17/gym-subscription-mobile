@@ -161,3 +161,49 @@ export function triggerForegroundRestBuzz(exerciseTitle?: string): void {
     }
   }
 }
+
+export async function syncWaterReminderNotifications(
+  enabled: boolean,
+  times: string[]
+): Promise<void> {
+  if (Platform.OS === 'web') return;
+
+  try {
+    const existing = await Notifications.getAllScheduledNotificationsAsync();
+    for (const item of existing) {
+      if ((item.content?.data as { kind?: string } | undefined)?.kind === 'water_reminder') {
+        await Notifications.cancelScheduledNotificationAsync(item.identifier);
+      }
+    }
+
+    if (!enabled || times.length === 0) return;
+    const granted = await ensureRestTimerChannelAndPermission();
+    if (!granted) return;
+
+    for (const timeStr of times) {
+      const [hStr, mStr] = timeStr.split(':');
+      const hour = Number(hStr);
+      const minute = Number(mStr);
+      if (!Number.isInteger(hour) || !Number.isInteger(minute)) continue;
+      if (hour < 0 || hour > 23 || minute < 0 || minute > 59) continue;
+
+      await Notifications.scheduleNotificationAsync({
+        content: {
+          title: 'Hydration Reminder 💧',
+          body: `Time for a glass of water (${timeStr}) to stay on track.`,
+          sound: 'default',
+          vibrate: [0, 300, 150, 300],
+          data: { kind: 'water_reminder', time: timeStr },
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DAILY,
+          hour,
+          minute,
+          channelId: Platform.OS === 'android' ? 'rest-timer' : undefined,
+        },
+      });
+    }
+  } catch {
+    // Ignore if notification scheduling fails
+  }
+}

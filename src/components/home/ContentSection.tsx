@@ -90,7 +90,7 @@ type ExerciseDraft = {
   sets: { weight: string; reps: string }[];
 };
 
-export function ContentSection({
+export const ContentSection = React.memo(function ContentSection({
   title,
   type,
   items,
@@ -1023,7 +1023,7 @@ export function ContentSection({
       </Modal>
     </Card>
   );
-}
+});
 
 const styles = StyleSheet.create({
   sectionCard: {

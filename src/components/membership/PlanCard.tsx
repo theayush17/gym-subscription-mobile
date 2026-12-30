@@ -47,7 +47,7 @@ export function PlanCard({
 
       <View style={styles.priceRow}>
         <Text style={styles.price}>{plan.price}</Text>
-        <Text style={styles.duration}>/ {plan.durationDays} days</Text>
+        <Text style={styles.duration}>/ month</Text>
       </View>
 
       <Text style={styles.description}>{plan.description}</Text>

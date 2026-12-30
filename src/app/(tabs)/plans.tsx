@@ -3,12 +3,16 @@ import { useRouter } from 'expo-router';
 import React, { useState } from 'react';
 import { Alert, StyleSheet, Text, View } from 'react-native';
 
+import { AppButton } from '@/components/common/AppButton';
+import { Badge } from '@/components/common/Badge';
+import { Card } from '@/components/common/Card';
 import { ConfigWarningBanner } from '@/components/common/ConfigWarningBanner';
 import { ScreenContainer } from '@/components/common/ScreenContainer';
 import { PlanCard } from '@/components/membership/PlanCard';
 import { getPlanLabelFromLevel, PLANS } from '@/constants/plans';
 import { Colors, Radius, Spacing, Typography } from '@/constants/theme';
 import { useAuth } from '@/hooks/useAuth';
+import { cancelRazorpayAutopay } from '@/services/api';
 import { scheduleDowngradeSubscription } from '@/services/firestore';
 import type { Plan } from '@/types/models';
 import { getFriendlyErrorMessage } from '@/utils/errors';
@@ -23,6 +27,7 @@ export default function PlansScreen() {
   const { user, profile, subscriptionState, refreshProfile } = useAuth();
   const [loadingPlanId, setLoadingPlanId] = useState<string>('');
   const [refreshing, setRefreshing] = useState(false);
+  const [cancellingAutopay, setCancellingAutopay] = useState(false);
 
   const activeSubscription = getEffectiveSubscription(profile?.subscription);
   const currentPlanId = activeSubscription?.planId || '';
@@ -43,7 +48,7 @@ export default function PlansScreen() {
     if (!user?.uid) return;
     Alert.alert(
       'Schedule Downgrade?',
-      `Your active plan stays active until expiry, and ${plan.name} (${plan.price}/30d) will take effect for your next cycle.`,
+      `Your active plan stays active until expiry, and ${plan.name} (${plan.price}/month) will take effect for your next cycle.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -57,7 +62,7 @@ export default function PlansScreen() {
                 plan.id,
                 plan.level
               );
-              await refreshProfile();
+              await refreshProfile(true);
               Alert.alert(
                 'Downgrade Scheduled',
                 `${plan.name} is scheduled for your next billing cycle.`
@@ -100,6 +105,43 @@ export default function PlansScreen() {
     });
   };
 
+  const handleCancelAutopay = () => {
+    const subId = profile?.subscription?.razorpaySubscriptionId;
+    if (!user?.uid || !subId) return;
+    Alert.alert(
+      'Cancel AutoPay?',
+      'Automatic monthly renewal will be stopped. Your current membership stays active until its expiry date.',
+      [
+        { text: 'Keep AutoPay', style: 'cancel' },
+        {
+          text: 'Cancel AutoPay',
+          style: 'destructive',
+          onPress: async () => {
+            setCancellingAutopay(true);
+            try {
+              const res = await cancelRazorpayAutopay({
+                userId: user.uid,
+                subscriptionId: subId,
+              });
+              if (!res.success) {
+                throw new Error(res.error || 'Could not cancel AutoPay.');
+              }
+              await refreshProfile(true);
+              Alert.alert('AutoPay Cancelled', 'Auto-renewal has been disabled.');
+            } catch (error) {
+              Alert.alert(
+                'Error',
+                getFriendlyErrorMessage(error, 'Could not cancel AutoPay.')
+              );
+            } finally {
+              setCancellingAutopay(false);
+            }
+          },
+        },
+      ]
+    );
+  };
+
   return (
     <ScreenContainer refreshing={refreshing} onRefresh={handleRefresh}>
       <ConfigWarningBanner />
@@ -108,9 +150,42 @@ export default function PlansScreen() {
         <Text style={styles.overline}>Memberships</Text>
         <Text style={styles.title}>Choose Your Plan</Text>
         <Text style={styles.subtitle}>
-          Every plan unlocks 30 days of structured workouts, diet guidance, and trainer tips. Upgrades apply immediately.
+          Monthly memberships with structured workouts, diet guidance, and trainer tips. Upgrades apply immediately.
         </Text>
       </View>
+
+      {subscriptionState === 'active' ? (
+        <Card style={styles.autopayCard}>
+          <View style={styles.autopayHeader}>
+            <View style={styles.autopayText}>
+              <Text style={styles.autopayTitle}>AutoPay Status</Text>
+              <Text style={styles.autopaySub}>
+                {profile?.subscription?.autoPay
+                  ? 'Active — renews automatically every month via Razorpay.'
+                  : 'Not enabled — current plan was purchased as a one-time payment.'}
+              </Text>
+              {profile?.subscription?.razorpaySubscriptionId ? (
+                <Text style={styles.autopayId} numberOfLines={1}>
+                  ID: {profile.subscription.razorpaySubscriptionId}
+                </Text>
+              ) : null}
+            </View>
+            <Badge
+              label={profile?.subscription?.autoPay ? 'AutoPay On' : 'Manual'}
+              tone={profile?.subscription?.autoPay ? 'success' : 'neutral'}
+            />
+          </View>
+          {profile?.subscription?.autoPay &&
+          profile?.subscription?.razorpaySubscriptionId ? (
+            <AppButton
+              title="Cancel AutoPay"
+              onPress={handleCancelAutopay}
+              variant="danger"
+              loading={cancellingAutopay}
+            />
+          ) : null}
+        </Card>
+      ) : null}
 
       {subscriptionState === 'expired' ? (
         <View style={styles.warningBox}>
@@ -230,5 +305,32 @@ const styles = StyleSheet.create({
   },
   cards: {
     gap: Spacing.md,
+  },
+  autopayCard: {
+    gap: Spacing.md,
+  },
+  autopayHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    gap: Spacing.sm,
+  },
+  autopayText: {
+    flex: 1,
+    gap: 2,
+  },
+  autopayTitle: {
+    ...Typography.h3,
+    color: Colors.textPrimary,
+  },
+  autopaySub: {
+    ...Typography.caption,
+    color: Colors.textSecondary,
+  },
+  autopayId: {
+    ...Typography.caption,
+    fontSize: 11,
+    color: Colors.accent,
+    marginTop: 2,
   },
 });

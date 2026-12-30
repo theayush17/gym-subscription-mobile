@@ -28,7 +28,7 @@ export default function SettingsScreen() {
     setSaving(true);
     try {
       await saveNotificationPrefs(user.uid, prefs);
-      await refreshProfile();
+      void refreshProfile(true);
       Alert.alert('Saved', 'Notification & reminder preferences updated.');
     } catch (error) {
       Alert.alert(

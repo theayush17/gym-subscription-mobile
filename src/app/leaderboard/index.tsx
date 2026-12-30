@@ -74,7 +74,7 @@ export default function LeaderboardScreen() {
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      await refreshProfile();
+      void refreshProfile(true);
       await loadLeaderboard();
     } finally {
       setRefreshing(false);
@@ -112,7 +112,7 @@ export default function LeaderboardScreen() {
         weight: Number(prWeight),
         reps: Number(prReps) || 1,
       });
-      await refreshProfile();
+      void refreshProfile(true);
       await loadLeaderboard();
       setPrModalOpen(false);
       setPrWeight('');

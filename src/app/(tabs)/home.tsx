@@ -3,10 +3,12 @@ import { useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  AppState,
   Modal,
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -26,6 +28,7 @@ import { cancelRazorpayAutopay } from '@/services/api';
 import {
   fetchVisibleContent,
   saveDailyLogPatch,
+  saveNotificationPrefs,
   saveWorkoutSessionLog,
   toggleContentCompletion,
   updateNutritionPreferences,
@@ -39,8 +42,22 @@ import type {
 } from '@/types/models';
 import { getBmiCategory } from '@/utils/bmi';
 import { getFriendlyErrorMessage } from '@/utils/errors';
-import { computeMacroTargets, getTodayDailyLog } from '@/utils/fitness';
-import { computeSleepHoursFromTimes, startDevicePedometer, type StepSensorStatus } from '@/utils/sensors';
+import {
+  computeMacroTargets,
+  computeNextStreak,
+  DEFAULT_NOTIFICATION_PREFS,
+  DEFAULT_WATER_TIMES,
+  evaluateWorkoutAndPrs,
+  getLocalDateKey,
+  getTodayDailyLog,
+} from '@/utils/fitness';
+import { syncWaterReminderNotifications } from '@/utils/restTimerNotifications';
+import {
+  computeSleepHoursFromTimes,
+  requestStepSensorPermission,
+  startDevicePedometer,
+  type StepSensorStatus,
+} from '@/utils/sensors';
 import {
   getCurrentSubscriptionDay,
   getEffectiveSubscription,
@@ -68,7 +85,8 @@ function getInitials(name?: string, email?: string | null): string {
 
 export default function HomeScreen() {
   const router = useRouter();
-  const { user, profile, loading, subscriptionState, refreshProfile } = useAuth();
+  const { user, profile, loading, subscriptionState, refreshProfile, patchProfileLocal } =
+    useAuth();
   const [allContent, setAllContent] = useState<ContentItem[]>([]);
   const [contentLoading, setContentLoading] = useState(false);
   const [contentError, setContentError] = useState('');
@@ -82,12 +100,16 @@ export default function HomeScreen() {
 
   // Accurate Steps & Sleep tracking
   const [sensorStatus, setSensorStatus] = useState<StepSensorStatus>('unavailable');
+  const [sensorRestartKey, setSensorRestartKey] = useState(0);
   const [liveSteps, setLiveSteps] = useState<number | null>(null);
-  const [habitModal, setHabitModal] = useState<'steps' | 'sleep' | null>(null);
+  const [habitModal, setHabitModal] = useState<'water' | 'steps' | 'sleep' | null>(null);
+  const [showManualStepEdit, setShowManualStepEdit] = useState(false);
   const [stepsInput, setStepsInput] = useState('');
   const [bedtimeInput, setBedtimeInput] = useState('23:00');
   const [wakeInput, setWakeInput] = useState('06:30');
-  const [savingHabit, setSavingHabit] = useState(false);
+  const [waterReminderEnabled, setWaterReminderEnabled] = useState(true);
+  const [waterTimes, setWaterTimes] = useState<string[]>(DEFAULT_WATER_TIMES);
+  const [newWaterTime, setNewWaterTime] = useState('09:30');
 
   const effectiveSub = getEffectiveSubscription(profile?.subscription);
   const userPlanLevel =
@@ -98,32 +120,35 @@ export default function HomeScreen() {
   const computedDay = getCurrentSubscriptionDay(profile?.subscription);
   const currentDay = computedDay || (subscriptionState === 'active' ? 1 : 0);
 
-  const fetchAndStoreDashboardContent = useCallback(async () => {
-    if (subscriptionState !== 'active' || !userPlanLevel || !derivedBmiCategory) {
-      setAllContent([]);
-      setContentError('');
-      return;
-    }
+  const fetchAndStoreDashboardContent = useCallback(
+    async (forceRefresh = false) => {
+      if (subscriptionState !== 'active' || !userPlanLevel || !derivedBmiCategory) {
+        setAllContent([]);
+        setContentError('');
+        return;
+      }
 
-    setContentLoading(true);
-    setContentError('');
-    try {
-      const items = await fetchVisibleContent();
-      const eligible = items.filter(
-        (item) =>
-          isContentVisible(item.createdAt) &&
-          item.planLevel <= userPlanLevel &&
-          (!item.bmiCategory || item.bmiCategory === derivedBmiCategory)
-      );
-      setAllContent(eligible);
-    } catch (error) {
-      setContentError(
-        getFriendlyErrorMessage(error, 'Failed to load daily fitness content.')
-      );
-    } finally {
-      setContentLoading(false);
-    }
-  }, [derivedBmiCategory, subscriptionState, userPlanLevel]);
+      setContentLoading(true);
+      setContentError('');
+      try {
+        const items = await fetchVisibleContent(forceRefresh);
+        const eligible = items.filter(
+          (item) =>
+            isContentVisible(item.createdAt) &&
+            item.planLevel <= userPlanLevel &&
+            (!item.bmiCategory || item.bmiCategory === derivedBmiCategory)
+        );
+        setAllContent(eligible);
+      } catch (error) {
+        setContentError(
+          getFriendlyErrorMessage(error, 'Failed to load daily fitness content.')
+        );
+      } finally {
+        setContentLoading(false);
+      }
+    },
+    [derivedBmiCategory, subscriptionState, userPlanLevel]
+  );
 
   useEffect(() => {
     if (loading || !user) return;
@@ -164,26 +189,53 @@ export default function HomeScreen() {
 
   const todayLog = useMemo(() => getTodayDailyLog(profile), [profile]);
   const liveStepsRef = useRef(todayLog.stepsCount || 0);
+  const lastSavedStepsRef = useRef(todayLog.stepsCount || 0);
+  const profileRef = useRef(profile);
+
   useEffect(() => {
-    liveStepsRef.current = todayLog.stepsCount || 0;
+    profileRef.current = profile;
+  }, [profile]);
+
+  useEffect(() => {
+    if ((todayLog.stepsCount || 0) > liveStepsRef.current) {
+      liveStepsRef.current = todayLog.stepsCount || 0;
+    }
+    lastSavedStepsRef.current = todayLog.stepsCount || 0;
   }, [todayLog.stepsCount]);
 
-  // Connect to mobile device Pedometer when available
+  // Connect to mobile device Pedometer and auto-persist live steps
   useEffect(() => {
     if (!user?.uid) return;
     let active = true;
     let cleanupSensor = () => {};
 
+    const persistIfChanged = async () => {
+      if (liveStepsRef.current > lastSavedStepsRef.current && user?.uid) {
+        lastSavedStepsRef.current = liveStepsRef.current;
+        try {
+          await saveDailyLogPatch(user.uid, profileRef.current, {
+            stepsCount: liveStepsRef.current,
+          });
+        } catch {
+          // Ignore background sync error
+        }
+      }
+    };
+
     void startDevicePedometer({
       onTodayTotal: (steps) => {
         if (!active) return;
-        liveStepsRef.current = steps;
-        setLiveSteps(steps);
+        const nextTotal = Math.max(steps, liveStepsRef.current);
+        liveStepsRef.current = nextTotal;
+        setLiveSteps(nextTotal);
       },
       onStepDelta: (delta) => {
         if (!active) return;
         liveStepsRef.current += delta;
         setLiveSteps(liveStepsRef.current);
+        if (liveStepsRef.current - lastSavedStepsRef.current >= 15) {
+          void persistIfChanged();
+        }
       },
     }).then((res) => {
       if (!active) {
@@ -194,11 +246,24 @@ export default function HomeScreen() {
       cleanupSensor = res.cleanup;
     });
 
+    const syncInterval = setInterval(() => {
+      void persistIfChanged();
+    }, 20000);
+
+    const appSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'active') {
+        void persistIfChanged();
+      }
+    });
+
     return () => {
       active = false;
+      clearInterval(syncInterval);
+      appSub.remove();
       cleanupSensor();
+      void persistIfChanged();
     };
-  }, [user?.uid]);
+  }, [sensorRestartKey, user?.uid]);
 
   const publishedDays = useMemo(() => getPublishedDays(allContent), [allContent]);
 
@@ -282,8 +347,7 @@ export default function HomeScreen() {
       if (liveSteps !== null && liveSteps > todayLog.stepsCount && user?.uid) {
         await saveDailyLogPatch(user.uid, profile, { stepsCount: liveSteps });
       }
-      await refreshProfile();
-      await fetchAndStoreDashboardContent();
+      await Promise.all([refreshProfile(true), fetchAndStoreDashboardContent(true)]);
     } finally {
       setRefreshing(false);
     }
@@ -300,47 +364,166 @@ export default function HomeScreen() {
     setSelectedDayOverride(day);
   };
 
-  const handleUpdateDailyLog = async (patch: Partial<DailyLog>) => {
-    if (!user?.uid) return;
-    await saveDailyLogPatch(user.uid, profile, patch);
-    await refreshProfile();
-  };
+  const handleUpdateDailyLog = useCallback(
+    async (patch: Partial<DailyLog>) => {
+      if (!user?.uid) return;
+      const snapshotProfile = profileRef.current;
+      const todayKey = getLocalDateKey();
 
-  const handleToggleComplete = async (item: ContentItem) => {
-    if (!user?.uid) return;
-    await toggleContentCompletion(user.uid, profile, item.id);
-    await refreshProfile();
-  };
+      patchProfileLocal((prev) => {
+        if (!prev) return prev;
+        const curDayLog = getTodayDailyLog(prev, todayKey);
+        const nextDayLog: DailyLog = {
+          ...curDayLog,
+          ...patch,
+          date: todayKey,
+          updatedAt: new Date().toISOString(),
+        };
+        const hasActivity =
+          nextDayLog.waterGlasses > 0 ||
+          nextDayLog.stepsCount > 0 ||
+          nextDayLog.sleepHours > 0 ||
+          nextDayLog.completedContentIds.length > 0 ||
+          nextDayLog.eatenMeals.length > 0;
+        const nextStreak = hasActivity
+          ? computeNextStreak(prev.streak, prev.lastActiveDate, todayKey)
+          : prev.streak || 0;
 
-  const handleSaveWorkoutLog = async (
-    item: ContentItem,
-    exercises: WorkoutExerciseLog[]
-  ) => {
-    if (!user?.uid) {
-      return {
-        totalVolume: 0,
-        newPrExercises: [],
-        skippedMachineExercises: [],
-      };
-    }
-    const res = await saveWorkoutSessionLog(user.uid, profile, {
-      contentId: item.id,
-      title: item.title,
-      dayNumber: item.dayNumber,
-      exercises,
-    });
-    await refreshProfile();
-    return res;
-  };
+        return {
+          ...prev,
+          streak: nextStreak,
+          lastActiveDate: hasActivity ? todayKey : prev.lastActiveDate,
+          dailyLogs: {
+            ...(prev.dailyLogs || {}),
+            [todayKey]: nextDayLog,
+          },
+        };
+      });
 
-  const handleUpdateNutritionPrefs = async (patch: {
-    fitnessGoal?: FitnessGoal;
-    dietPreference?: DietPreference;
-  }) => {
-    if (!user?.uid) return;
-    await updateNutritionPreferences(user.uid, patch);
-    await refreshProfile();
-  };
+      void saveDailyLogPatch(user.uid, snapshotProfile, patch).catch(() => {
+        void refreshProfile(true);
+      });
+    },
+    [patchProfileLocal, refreshProfile, user]
+  );
+
+  const handleToggleComplete = useCallback(
+    async (item: ContentItem) => {
+      if (!user?.uid) return;
+      const snapshotProfile = profileRef.current;
+      const todayKey = getLocalDateKey();
+
+      patchProfileLocal((prev) => {
+        if (!prev) return prev;
+        const curDayLog = getTodayDailyLog(prev, todayKey);
+        const alreadyDone = curDayLog.completedContentIds.includes(item.id);
+        const completedContentIds = alreadyDone
+          ? curDayLog.completedContentIds.filter((id) => id !== item.id)
+          : [...curDayLog.completedContentIds, item.id];
+        const nextStreak =
+          !alreadyDone || completedContentIds.length > 0
+            ? computeNextStreak(prev.streak, prev.lastActiveDate, todayKey)
+            : prev.streak || 0;
+
+        return {
+          ...prev,
+          streak: !alreadyDone ? nextStreak : prev.streak,
+          lastActiveDate: !alreadyDone ? todayKey : prev.lastActiveDate,
+          dailyLogs: {
+            ...(prev.dailyLogs || {}),
+            [todayKey]: {
+              ...curDayLog,
+              completedContentIds,
+              updatedAt: new Date().toISOString(),
+            },
+          },
+        };
+      });
+
+      void toggleContentCompletion(user.uid, snapshotProfile, item.id).catch(() => {
+        void refreshProfile(true);
+      });
+    },
+    [patchProfileLocal, refreshProfile, user]
+  );
+
+  const handleSaveWorkoutLog = useCallback(
+    async (item: ContentItem, exercises: WorkoutExerciseLog[]) => {
+      if (!user?.uid) {
+        return {
+          totalVolume: 0,
+          newPrExercises: [],
+          skippedMachineExercises: [],
+        };
+      }
+      const snapshotProfile = profileRef.current;
+      const res = await saveWorkoutSessionLog(user.uid, snapshotProfile, {
+        contentId: item.id,
+        title: item.title,
+        dayNumber: item.dayNumber,
+        exercises,
+      });
+
+      const todayKey = getLocalDateKey();
+      const nowIso = new Date().toISOString();
+      const { totalVolume, updatedPrs } = evaluateWorkoutAndPrs({
+        exercises,
+        existingPrs: snapshotProfile?.personalRecords,
+        nowIso,
+      });
+
+      patchProfileLocal((prev) => {
+        if (!prev) return prev;
+        const curDayLog = getTodayDailyLog(prev, todayKey);
+        const completedContentIds = curDayLog.completedContentIds.includes(item.id)
+          ? curDayLog.completedContentIds
+          : [...curDayLog.completedContentIds, item.id];
+        const nextStreak = computeNextStreak(prev.streak, prev.lastActiveDate, todayKey);
+
+        return {
+          ...prev,
+          workoutLogs: [
+            {
+              id: `wlog_${Date.now()}`,
+              contentId: item.id,
+              title: item.title,
+              dayNumber: item.dayNumber,
+              date: todayKey,
+              exercises,
+              totalVolume,
+              loggedAt: nowIso,
+            },
+            ...(prev.workoutLogs || []),
+          ].slice(0, 50),
+          personalRecords: updatedPrs,
+          streak: nextStreak,
+          lastActiveDate: todayKey,
+          dailyLogs: {
+            ...(prev.dailyLogs || {}),
+            [todayKey]: {
+              ...curDayLog,
+              completedContentIds,
+              updatedAt: nowIso,
+            },
+          },
+        };
+      });
+
+      return res;
+    },
+    [patchProfileLocal, user]
+  );
+
+  const handleUpdateNutritionPrefs = useCallback(
+    async (patch: { fitnessGoal?: FitnessGoal; dietPreference?: DietPreference }) => {
+      if (!user?.uid) return;
+      patchProfileLocal((prev) => (prev ? { ...prev, ...patch } : prev));
+      void updateNutritionPreferences(user.uid, patch).catch(() => {
+        void refreshProfile(true);
+      });
+    },
+    [patchProfileLocal, refreshProfile, user]
+  );
 
   const handleCancelAutopay = () => {
     const subId = profile?.subscription?.razorpaySubscriptionId;
@@ -379,10 +562,93 @@ export default function HomeScreen() {
     );
   };
 
+  const openWaterModal = () => {
+    const prefs = profile?.notificationPrefs || DEFAULT_NOTIFICATION_PREFS;
+    setWaterReminderEnabled(prefs.mealHydrationReminder);
+    setWaterTimes(
+      prefs.waterReminderTimes && prefs.waterReminderTimes.length > 0
+        ? prefs.waterReminderTimes
+        : DEFAULT_WATER_TIMES
+    );
+    setHabitModal('water');
+  };
+
+  const handleAdjustWater = async (delta: number) => {
+    const nextCount = Math.min(16, Math.max(0, todayLog.waterGlasses + delta));
+    const currentTimes = [...(todayLog.waterIntakeTimes || [])];
+    if (delta > 0) {
+      const now = new Date();
+      const stamp = `${String(now.getHours()).padStart(2, '0')}:${String(
+        now.getMinutes()
+      ).padStart(2, '0')}`;
+      currentTimes.push(stamp);
+    } else if (delta < 0 && currentTimes.length > 0) {
+      currentTimes.pop();
+    }
+    await handleUpdateDailyLog({
+      waterGlasses: nextCount,
+      waterIntakeTimes: currentTimes.slice(-16),
+    });
+  };
+
+  const handleAddWaterReminderTime = () => {
+    const trimmed = newWaterTime.trim();
+    if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(trimmed)) {
+      Alert.alert('Invalid Time', 'Enter time in 24h HH:MM format (e.g. 09:30 or 16:00).');
+      return;
+    }
+    const [h, m] = trimmed.split(':');
+    const normalized = `${h.padStart(2, '0')}:${m}`;
+    if (!waterTimes.includes(normalized)) {
+      setWaterTimes((prev) => [...prev, normalized].sort());
+    }
+    setNewWaterTime('');
+  };
+
+  const handleSaveWaterSchedule = async () => {
+    if (!user?.uid) return;
+    const basePrefs = profile?.notificationPrefs || DEFAULT_NOTIFICATION_PREFS;
+    const nextPrefs = {
+      ...basePrefs,
+      mealHydrationReminder: waterReminderEnabled,
+      waterReminderTimes: waterTimes,
+    };
+
+    patchProfileLocal((prev) =>
+      prev ? { ...prev, notificationPrefs: nextPrefs } : prev
+    );
+    setHabitModal(null);
+
+    void saveNotificationPrefs(user.uid, nextPrefs).catch(() => {
+      void refreshProfile(true);
+    });
+    void syncWaterReminderNotifications(waterReminderEnabled, waterTimes);
+
+    Alert.alert(
+      'Hydration Schedule Saved',
+      waterReminderEnabled
+        ? `Water reminders scheduled for ${waterTimes.join(', ')}.`
+        : 'Water reminders paused.'
+    );
+  };
+
   const openStepsModal = () => {
     const current = liveSteps ?? todayLog.stepsCount ?? 0;
     setStepsInput(current > 0 ? String(current) : '');
+    setShowManualStepEdit(false);
     setHabitModal('steps');
+  };
+
+  const handleEnableStepSensor = async () => {
+    const granted = await requestStepSensorPermission();
+    if (granted) {
+      setSensorRestartKey((k) => k + 1);
+    } else {
+      Alert.alert(
+        'Permission Required',
+        'Enable Physical Activity permission in your phone Settings for Gym Trainer to monitor steps automatically.'
+      );
+    }
   };
 
   const openSleepModal = () => {
@@ -395,14 +661,9 @@ export default function HomeScreen() {
       Alert.alert('Invalid Steps', 'Enter a valid step count between 0 and 100,000.');
       return;
     }
-    setSavingHabit(true);
-    try {
-      setLiveSteps(parsed);
-      await handleUpdateDailyLog({ stepsCount: Math.round(parsed) });
-      setHabitModal(null);
-    } finally {
-      setSavingHabit(false);
-    }
+    setLiveSteps(parsed);
+    setHabitModal(null);
+    void handleUpdateDailyLog({ stepsCount: Math.round(parsed) });
   };
 
   const handleSaveSleep = async () => {
@@ -411,21 +672,31 @@ export default function HomeScreen() {
       Alert.alert('Invalid Times', 'Use HH:MM 24-hour format (e.g. 23:00 and 06:30).');
       return;
     }
-    setSavingHabit(true);
-    try {
-      await handleUpdateDailyLog({ sleepHours: computedHours });
-      setHabitModal(null);
-    } finally {
-      setSavingHabit(false);
-    }
+    setHabitModal(null);
+    void handleUpdateDailyLog({ sleepHours: computedHours });
   };
 
-  const handleNavigateFromDrawer = (
-    route: '/(tabs)/plans' | '/(tabs)/profile' | '/progress' | '/leaderboard' | '/settings'
-  ) => {
+  const handleCloseDrawer = useCallback(() => setDrawerOpen(false), []);
+  const handleGoPlans = useCallback(() => {
     setDrawerOpen(false);
-    router.push(route);
-  };
+    router.push('/(tabs)/plans');
+  }, [router]);
+  const handleGoProfile = useCallback(() => {
+    setDrawerOpen(false);
+    router.push('/(tabs)/profile');
+  }, [router]);
+  const handleGoProgress = useCallback(() => {
+    setDrawerOpen(false);
+    router.push('/progress');
+  }, [router]);
+  const handleGoLeaderboard = useCallback(() => {
+    setDrawerOpen(false);
+    router.push('/leaderboard');
+  }, [router]);
+  const handleGoSettings = useCallback(() => {
+    setDrawerOpen(false);
+    router.push('/settings');
+  }, [router]);
 
   if (loading && !profile) {
     return <LoadingOverlay label="Loading your fitness dashboard..." />;
@@ -478,17 +749,17 @@ export default function HomeScreen() {
 
       <HomeSideDrawer
         visible={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
+        onClose={handleCloseDrawer}
         displayName={displayName}
         email={profile?.email || user?.email}
         initials={initials}
         profile={profile}
         subscriptionState={subscriptionState}
-        onPressPlans={() => handleNavigateFromDrawer('/(tabs)/plans')}
-        onPressEditMetrics={() => handleNavigateFromDrawer('/(tabs)/profile')}
-        onPressProgress={() => handleNavigateFromDrawer('/progress')}
-        onPressLeaderboard={() => handleNavigateFromDrawer('/leaderboard')}
-        onPressSettings={() => handleNavigateFromDrawer('/settings')}
+        onPressPlans={handleGoPlans}
+        onPressEditMetrics={handleGoProfile}
+        onPressProgress={handleGoProgress}
+        onPressLeaderboard={handleGoLeaderboard}
+        onPressSettings={handleGoSettings}
         onCancelAutopay={handleCancelAutopay}
         cancellingAutopay={cancellingAutopay}
       />
@@ -505,53 +776,49 @@ export default function HomeScreen() {
         <View style={styles.contentBlock}>
           {/* Compact Accurate Daily Habit Strip */}
           <View style={styles.habitStrip}>
-            <View style={styles.habitItem}>
-              <Text style={styles.habitLabel}>💧</Text>
-              <View style={styles.waterControls}>
-                <Pressable
-                  onPress={() =>
-                    void handleUpdateDailyLog({
-                      waterGlasses: Math.max(0, todayLog.waterGlasses - 1),
-                    })
-                  }
-                  style={styles.stepMiniBtn}
-                >
-                  <Text style={styles.stepMiniText}>−</Text>
-                </Pressable>
-                <Text style={styles.habitVal}>{todayLog.waterGlasses}/8</Text>
-                <Pressable
-                  onPress={() =>
-                    void handleUpdateDailyLog({
-                      waterGlasses: Math.min(16, todayLog.waterGlasses + 1),
-                    })
-                  }
-                  style={styles.stepMiniBtn}
-                >
-                  <Text style={styles.stepMiniText}>+</Text>
-                </Pressable>
-              </View>
-            </View>
-
             <Pressable
-              onPress={openStepsModal}
+              onPress={openWaterModal}
               style={[
                 styles.habitChip,
-                displayedSteps > 0 && styles.habitChipActive,
+                todayLog.waterGlasses > 0 && styles.habitChipActive,
               ]}
             >
               <Text
                 style={[
                   styles.habitChipText,
-                  displayedSteps > 0 && styles.habitChipTextActive,
+                  todayLog.waterGlasses > 0 && styles.habitChipTextActive,
                 ]}
                 numberOfLines={1}
               >
-                👟{' '}
-                {displayedSteps > 0
-                  ? `${displayedSteps.toLocaleString()}`
-                  : sensorStatus === 'unavailable'
-                  ? 'Log Steps'
-                  : '0 steps'}
+                💧 {todayLog.waterGlasses}/{todayLog.waterGoal || 8} Water
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={openStepsModal}
+              style={[
+                styles.habitChip,
+                (displayedSteps > 0 ||
+                  sensorStatus === 'live' ||
+                  sensorStatus === 'ios_synced') &&
+                  styles.habitChipActive,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.habitChipText,
+                  (displayedSteps > 0 ||
+                    sensorStatus === 'live' ||
+                    sensorStatus === 'ios_synced') &&
+                    styles.habitChipTextActive,
+                ]}
+                numberOfLines={1}
+              >
+                {sensorStatus === 'live' || sensorStatus === 'ios_synced'
+                  ? `👟 ${displayedSteps.toLocaleString()} • Auto`
+                  : displayedSteps > 0
+                  ? `👟 ${displayedSteps.toLocaleString()}`
+                  : '👟 Auto Steps'}
               </Text>
             </Pressable>
 
@@ -722,36 +989,265 @@ export default function HomeScreen() {
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
-            {habitModal === 'steps' ? (
-              <>
-                <Text style={styles.modalTitle}>Today&apos;s Steps</Text>
-                <Text style={styles.modalDesc}>
-                  {sensorStatus === 'ios_synced'
-                    ? 'Synced with your phone motion sensor. Adjust if needed:'
-                    : sensorStatus === 'live'
-                    ? 'Live pedometer active while app is open. Enter your full-day total from your phone health app if needed:'
-                    : 'Enter your exact step count from your phone health app / smartwatch:'}
-                </Text>
-                <TextInput
-                  value={stepsInput}
-                  onChangeText={(t) => setStepsInput(t.replace(/\D/g, ''))}
-                  placeholder="e.g. 6450"
-                  placeholderTextColor={Colors.textMuted}
-                  keyboardType="number-pad"
-                  style={styles.modalInput}
-                />
-                <View style={styles.modalActions}>
-                  <AppButton
-                    title="Save Steps"
-                    onPress={() => void handleSaveSteps()}
-                    loading={savingHabit}
-                  />
-                  <AppButton
-                    title="Cancel"
-                    onPress={() => setHabitModal(null)}
-                    variant="secondary"
+            {habitModal === 'water' ? (
+              <ScrollView
+                showsVerticalScrollIndicator={false}
+                contentContainerStyle={styles.waterModalScroll}
+              >
+                <View style={styles.stepModalHeader}>
+                  <Text style={styles.modalTitle}>Water Intake & Schedule</Text>
+                  <View
+                    style={[
+                      styles.sensorPill,
+                      waterReminderEnabled && styles.sensorPillLive,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.sensorPillText,
+                        waterReminderEnabled && styles.sensorPillTextLive,
+                      ]}
+                    >
+                      {waterReminderEnabled ? `${waterTimes.length} Alerts` : 'Alerts Off'}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.stepHeroBox}>
+                  <Text style={styles.stepHeroCount}>
+                    {todayLog.waterGlasses} / {todayLog.waterGoal || 8}
+                  </Text>
+                  <Text style={styles.stepHeroSub}>
+                    glasses today • ~{((todayLog.waterGlasses * 250) / 1000).toFixed(2)} L /{' '}
+                    {(((todayLog.waterGoal || 8) * 250) / 1000).toFixed(2)} L
+                  </Text>
+                  <View style={styles.stepGoalTrack}>
+                    <View
+                      style={[
+                        styles.stepGoalFill,
+                        {
+                          width: `${Math.min(
+                            100,
+                            Math.round(
+                              (todayLog.waterGlasses / (todayLog.waterGoal || 8)) * 100
+                            )
+                          )}%`,
+                        },
+                      ]}
+                    />
+                  </View>
+                  <View style={styles.waterBtnRow}>
+                    <Pressable
+                      onPress={() => void handleAdjustWater(-1)}
+                      style={styles.waterActionBtn}
+                    >
+                      <Text style={styles.waterActionText}>− 1</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => void handleAdjustWater(1)}
+                      style={[styles.waterActionBtn, styles.waterActionBtnPrimary]}
+                    >
+                      <Text style={styles.waterActionPrimaryText}>+ 1 Glass</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => void handleAdjustWater(2)}
+                      style={styles.waterActionBtn}
+                    >
+                      <Text style={styles.waterActionText}>+ 2</Text>
+                    </Pressable>
+                  </View>
+                </View>
+
+                <Text style={styles.waterSectionLbl}>Daily Goal (Glasses)</Text>
+                <View style={styles.waterGoalRow}>
+                  {[6, 8, 10, 12].map((g) => {
+                    const active = (todayLog.waterGoal || 8) === g;
+                    return (
+                      <Pressable
+                        key={g}
+                        onPress={() => void handleUpdateDailyLog({ waterGoal: g })}
+                        style={[
+                          styles.waterGoalChip,
+                          active && styles.waterGoalChipActive,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.waterGoalChipText,
+                            active && styles.waterGoalChipTextActive,
+                          ]}
+                        >
+                          {g}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                {(todayLog.waterIntakeTimes || []).length > 0 ? (
+                  <View style={styles.waterTimesLogBox}>
+                    <Text style={styles.waterSectionLbl}>Logged Today</Text>
+                    <View style={styles.waterChipWrap}>
+                      {(todayLog.waterIntakeTimes || []).map((t, idx) => (
+                        <View key={`${t}_${idx}`} style={styles.loggedTimeChip}>
+                          <Text style={styles.loggedTimeText}>💧 {t}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  </View>
+                ) : null}
+
+                <View style={styles.waterReminderTop}>
+                  <Text style={styles.waterSectionLbl}>Reminder Times</Text>
+                  <Switch
+                    value={waterReminderEnabled}
+                    onValueChange={setWaterReminderEnabled}
+                    trackColor={{ false: Colors.surfaceElevated, true: Colors.accentBorder }}
+                    thumbColor={waterReminderEnabled ? Colors.accent : Colors.textMuted}
                   />
                 </View>
+
+                <View style={styles.waterChipWrap}>
+                  {waterTimes.map((t) => (
+                    <Pressable
+                      key={t}
+                      onPress={() =>
+                        setWaterTimes((prev) => prev.filter((item) => item !== t))
+                      }
+                      style={styles.remTimeChip}
+                    >
+                      <Text style={styles.remTimeText}>{t} ×</Text>
+                    </Pressable>
+                  ))}
+                </View>
+
+                <View style={styles.addTimeRow}>
+                  <TextInput
+                    value={newWaterTime}
+                    onChangeText={setNewWaterTime}
+                    placeholder="HH:MM (e.g. 15:30)"
+                    placeholderTextColor={Colors.textMuted}
+                    style={[styles.modalInput, styles.addTimeInput]}
+                  />
+                  <Pressable
+                    onPress={handleAddWaterReminderTime}
+                    style={styles.addTimeBtn}
+                  >
+                    <Text style={styles.addTimeBtnText}>+ Add Time</Text>
+                  </Pressable>
+                </View>
+
+                <AppButton
+                  title="Save Water Schedule"
+                  onPress={() => void handleSaveWaterSchedule()}
+                />
+                <AppButton
+                  title="Close"
+                  onPress={() => setHabitModal(null)}
+                  variant="secondary"
+                />
+              </ScrollView>
+            ) : habitModal === 'steps' ? (
+              <>
+                <View style={styles.stepModalHeader}>
+                  <Text style={styles.modalTitle}>Automatic Step Monitor</Text>
+                  <View
+                    style={[
+                      styles.sensorPill,
+                      (sensorStatus === 'live' || sensorStatus === 'ios_synced') &&
+                        styles.sensorPillLive,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.sensorPillText,
+                        (sensorStatus === 'live' || sensorStatus === 'ios_synced') &&
+                          styles.sensorPillTextLive,
+                      ]}
+                    >
+                      {sensorStatus === 'live' || sensorStatus === 'ios_synced'
+                        ? '● Auto Active'
+                        : sensorStatus === 'permission_denied'
+                        ? 'Permission Needed'
+                        : 'Sensor Inactive'}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.stepHeroBox}>
+                  <Text style={styles.stepHeroCount}>
+                    {displayedSteps.toLocaleString()}
+                  </Text>
+                  <Text style={styles.stepHeroSub}>
+                    steps today • ~{(displayedSteps * 0.00075).toFixed(2)} km • ~
+                    {Math.round(displayedSteps * 0.04)} kcal
+                  </Text>
+                  <View style={styles.stepGoalTrack}>
+                    <View
+                      style={[
+                        styles.stepGoalFill,
+                        {
+                          width: `${Math.min(
+                            100,
+                            Math.round((displayedSteps / 8000) * 100)
+                          )}%`,
+                        },
+                      ]}
+                    />
+                  </View>
+                  <Text style={styles.stepGoalText}>
+                    {Math.min(100, Math.round((displayedSteps / 8000) * 100))}% of 8,000 daily goal
+                  </Text>
+                </View>
+
+                <Text style={styles.modalDesc}>
+                  {sensorStatus === 'ios_synced'
+                    ? 'Automatically synced with your phone motion sensor.'
+                    : sensorStatus === 'live'
+                    ? 'Automatically counting steps live from your phone motion sensor and saving progress.'
+                    : sensorStatus === 'permission_denied'
+                    ? 'Grant Physical Activity permission so your phone can count steps automatically.'
+                    : 'Your phone motion sensor is not active in this build yet. Reinstall the updated APK or sync your step count below.'}
+                </Text>
+
+                {sensorStatus === 'permission_denied' ? (
+                  <AppButton
+                    title="Enable Automatic Step Sensor"
+                    onPress={() => void handleEnableStepSensor()}
+                  />
+                ) : null}
+
+                {showManualStepEdit ? (
+                  <>
+                    <TextInput
+                      value={stepsInput}
+                      onChangeText={(t) => setStepsInput(t.replace(/\D/g, ''))}
+                      placeholder="Sync total steps (e.g. 6450)"
+                      placeholderTextColor={Colors.textMuted}
+                      keyboardType="number-pad"
+                      style={styles.modalInput}
+                    />
+                    <AppButton
+                      title="Save Synced Steps"
+                      onPress={() => void handleSaveSteps()}
+                    />
+                  </>
+                ) : (
+                  <Pressable
+                    onPress={() => setShowManualStepEdit(true)}
+                    style={styles.manualSyncLink}
+                  >
+                    <Text style={styles.manualSyncLinkText}>
+                      Sync / adjust step count manually
+                    </Text>
+                  </Pressable>
+                )}
+
+                <AppButton
+                  title="Done"
+                  onPress={() => setHabitModal(null)}
+                  variant="secondary"
+                />
               </>
             ) : habitModal === 'sleep' ? (
               <>
@@ -788,7 +1284,6 @@ export default function HomeScreen() {
                   <AppButton
                     title={`Save ${calculatedSleepPreview}h Sleep`}
                     onPress={() => void handleSaveSleep()}
-                    loading={savingHabit}
                   />
                   <AppButton
                     title="Cancel"
@@ -1087,5 +1582,199 @@ const styles = StyleSheet.create({
   },
   modalActions: {
     gap: Spacing.sm,
+  },
+  stepModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: Spacing.sm,
+  },
+  sensorPill: {
+    paddingHorizontal: Spacing.sm + 2,
+    paddingVertical: 4,
+    borderRadius: Radius.pill,
+    backgroundColor: Colors.warningMuted,
+  },
+  sensorPillLive: {
+    backgroundColor: Colors.accentMuted,
+    borderWidth: 1,
+    borderColor: Colors.accentBorder,
+  },
+  sensorPillText: {
+    ...Typography.caption,
+    fontSize: 11,
+    color: Colors.warning,
+    fontWeight: '700',
+  },
+  sensorPillTextLive: {
+    color: Colors.accent,
+  },
+  stepHeroBox: {
+    backgroundColor: Colors.surfaceMuted,
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    padding: Spacing.lg,
+    alignItems: 'center',
+    gap: Spacing.xs + 2,
+  },
+  stepHeroCount: {
+    ...Typography.hero,
+    fontSize: 34,
+    color: Colors.accent,
+  },
+  stepHeroSub: {
+    ...Typography.caption,
+    color: Colors.textSecondary,
+  },
+  stepGoalTrack: {
+    width: '100%',
+    height: 8,
+    borderRadius: Radius.pill,
+    backgroundColor: Colors.surfaceElevated,
+    overflow: 'hidden',
+    marginTop: Spacing.xs,
+  },
+  stepGoalFill: {
+    height: '100%',
+    borderRadius: Radius.pill,
+    backgroundColor: Colors.accent,
+  },
+  stepGoalText: {
+    ...Typography.caption,
+    fontSize: 11,
+    color: Colors.textMuted,
+  },
+  manualSyncLink: {
+    alignSelf: 'center',
+    paddingVertical: 4,
+  },
+  manualSyncLinkText: {
+    ...Typography.caption,
+    color: Colors.textSecondary,
+    textDecorationLine: 'underline',
+  },
+  waterModalScroll: {
+    gap: Spacing.md,
+  },
+  waterBtnRow: {
+    flexDirection: 'row',
+    gap: Spacing.sm,
+    width: '100%',
+    marginTop: Spacing.xs,
+  },
+  waterActionBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: Radius.md,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    alignItems: 'center',
+  },
+  waterActionBtnPrimary: {
+    flex: 1.5,
+    backgroundColor: Colors.accent,
+    borderColor: Colors.accent,
+  },
+  waterActionText: {
+    ...Typography.caption,
+    color: Colors.textPrimary,
+    fontWeight: '700',
+  },
+  waterActionPrimaryText: {
+    ...Typography.caption,
+    color: Colors.accentTextOn,
+    fontWeight: '800',
+  },
+  waterSectionLbl: {
+    ...Typography.caption,
+    color: Colors.textSecondary,
+    fontWeight: '700',
+  },
+  waterGoalRow: {
+    flexDirection: 'row',
+    gap: Spacing.xs,
+  },
+  waterGoalChip: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: Radius.sm,
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    alignItems: 'center',
+  },
+  waterGoalChipActive: {
+    backgroundColor: Colors.accent,
+    borderColor: Colors.accent,
+  },
+  waterGoalChipText: {
+    ...Typography.caption,
+    color: Colors.textSecondary,
+    fontWeight: '700',
+  },
+  waterGoalChipTextActive: {
+    color: Colors.accentTextOn,
+  },
+  waterTimesLogBox: {
+    gap: 6,
+  },
+  waterChipWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  loggedTimeChip: {
+    paddingHorizontal: Spacing.sm + 2,
+    paddingVertical: 4,
+    borderRadius: Radius.pill,
+    backgroundColor: Colors.infoMuted,
+  },
+  loggedTimeText: {
+    ...Typography.caption,
+    fontSize: 11,
+    color: Colors.info,
+    fontWeight: '700',
+  },
+  waterReminderTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  remTimeChip: {
+    paddingHorizontal: Spacing.sm + 4,
+    paddingVertical: 6,
+    borderRadius: Radius.pill,
+    backgroundColor: Colors.accentMuted,
+    borderWidth: 1,
+    borderColor: Colors.accentBorder,
+  },
+  remTimeText: {
+    ...Typography.caption,
+    fontSize: 12,
+    color: Colors.accent,
+    fontWeight: '700',
+  },
+  addTimeRow: {
+    flexDirection: 'row',
+    gap: Spacing.sm,
+    alignItems: 'center',
+  },
+  addTimeInput: {
+    flex: 1,
+  },
+  addTimeBtn: {
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 12,
+    borderRadius: Radius.md,
+    backgroundColor: Colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: Colors.accentBorder,
+  },
+  addTimeBtnText: {
+    ...Typography.caption,
+    color: Colors.accent,
+    fontWeight: '700',
   },
 });

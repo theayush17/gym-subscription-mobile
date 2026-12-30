@@ -117,7 +117,7 @@ export default function ProgressHubScreen() {
     setSavingWeight(true);
     try {
       await updateUserMetrics(user.uid, profile, { weight: w });
-      await refreshProfile();
+      void refreshProfile(true);
       setWeightInput('');
       Alert.alert('Saved', 'Weight & BMI trend updated.');
     } catch (error) {
@@ -149,7 +149,7 @@ export default function ProgressHubScreen() {
     setSavingMeas(true);
     try {
       await addBodyMeasurementEntry(user.uid, profile, entry);
-      await refreshProfile();
+      void refreshProfile(true);
       setWaist('');
       setChest('');
       setArms('');
@@ -174,7 +174,7 @@ export default function ProgressHubScreen() {
         dietAdherence: Math.min(100, Math.max(0, Number(dietAdherence) || 80)),
         notes: checkInNotes.trim(),
       });
-      await refreshProfile();
+      void refreshProfile(true);
       setCheckInNotes('');
       Alert.alert('Check-In Sent', 'Your weekly check-in is now visible to your trainer.');
     } catch (error) {
