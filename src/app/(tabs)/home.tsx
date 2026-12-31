@@ -15,16 +15,16 @@ import {
 } from 'react-native';
 
 import { AppButton } from '@/components/common/AppButton';
+import { Avatar } from '@/components/common/Avatar';
 import { ConfigWarningBanner } from '@/components/common/ConfigWarningBanner';
 import { EmptyState } from '@/components/common/EmptyState';
 import { LoadingOverlay } from '@/components/common/LoadingOverlay';
 import { ScreenContainer } from '@/components/common/ScreenContainer';
 import { ContentSection } from '@/components/home/ContentSection';
-import { HomeSideDrawer } from '@/components/home/HomeSideDrawer';
 import { getPlanLevelFromPlanId } from '@/constants/plans';
 import { Colors, Radius, Spacing, Typography } from '@/constants/theme';
 import { useAuth } from '@/hooks/useAuth';
-import { cancelRazorpayAutopay } from '@/services/api';
+import { useHomeDrawer } from '@/hooks/useHomeDrawer';
 import {
   fetchVisibleContent,
   saveDailyLogPatch,
@@ -74,25 +74,15 @@ const SECTION_TABS: { key: SectionFilter; label: string }[] = [
   { key: 'tip', label: 'Tips' },
 ];
 
-function getInitials(name?: string, email?: string | null): string {
-  const source = (name || email || 'M').trim();
-  const parts = source.split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-  }
-  return source.slice(0, 2).toUpperCase();
-}
-
 export default function HomeScreen() {
   const router = useRouter();
   const { user, profile, loading, subscriptionState, refreshProfile, patchProfileLocal } =
     useAuth();
+  const { openDrawer } = useHomeDrawer();
   const [allContent, setAllContent] = useState<ContentItem[]>([]);
   const [contentLoading, setContentLoading] = useState(false);
   const [contentError, setContentError] = useState('');
   const [refreshing, setRefreshing] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [cancellingAutopay, setCancellingAutopay] = useState(false);
   const [sectionFilter, setSectionFilter] = useState<SectionFilter>('all');
   const [selectedDayOverride, setSelectedDayOverride] = useState<number | null>(
     null
@@ -525,43 +515,6 @@ export default function HomeScreen() {
     [patchProfileLocal, refreshProfile, user]
   );
 
-  const handleCancelAutopay = () => {
-    const subId = profile?.subscription?.razorpaySubscriptionId;
-    if (!user?.uid || !subId) return;
-    Alert.alert(
-      'Cancel AutoPay?',
-      'Your automatic 30-day renewal will be stopped. Your current membership stays active until its expiry date.',
-      [
-        { text: 'Keep AutoPay', style: 'cancel' },
-        {
-          text: 'Cancel AutoPay',
-          style: 'destructive',
-          onPress: async () => {
-            setCancellingAutopay(true);
-            try {
-              const res = await cancelRazorpayAutopay({
-                userId: user.uid,
-                subscriptionId: subId,
-              });
-              if (!res.success) {
-                throw new Error(res.error || 'Failed to cancel AutoPay.');
-              }
-              await refreshProfile();
-              Alert.alert('AutoPay Cancelled', 'Auto-renewal has been disabled.');
-            } catch (error) {
-              Alert.alert(
-                'Error',
-                getFriendlyErrorMessage(error, 'Could not cancel AutoPay.')
-              );
-            } finally {
-              setCancellingAutopay(false);
-            }
-          },
-        },
-      ]
-    );
-  };
-
   const openWaterModal = () => {
     const prefs = profile?.notificationPrefs || DEFAULT_NOTIFICATION_PREFS;
     setWaterReminderEnabled(prefs.mealHydrationReminder);
@@ -646,7 +599,7 @@ export default function HomeScreen() {
     } else {
       Alert.alert(
         'Permission Required',
-        'Enable Physical Activity permission in your phone Settings for Gym Trainer to monitor steps automatically.'
+        'Enable Physical Activity permission in your phone Settings for Eco Gym to monitor steps automatically.'
       );
     }
   };
@@ -676,34 +629,11 @@ export default function HomeScreen() {
     void handleUpdateDailyLog({ sleepHours: computedHours });
   };
 
-  const handleCloseDrawer = useCallback(() => setDrawerOpen(false), []);
-  const handleGoPlans = useCallback(() => {
-    setDrawerOpen(false);
-    router.push('/(tabs)/plans');
-  }, [router]);
-  const handleGoProfile = useCallback(() => {
-    setDrawerOpen(false);
-    router.push('/(tabs)/profile');
-  }, [router]);
-  const handleGoProgress = useCallback(() => {
-    setDrawerOpen(false);
-    router.push('/progress');
-  }, [router]);
-  const handleGoLeaderboard = useCallback(() => {
-    setDrawerOpen(false);
-    router.push('/leaderboard');
-  }, [router]);
-  const handleGoSettings = useCallback(() => {
-    setDrawerOpen(false);
-    router.push('/settings');
-  }, [router]);
-
   if (loading && !profile) {
     return <LoadingOverlay label="Loading your fitness dashboard..." />;
   }
 
   const displayName = profile?.name || user?.email?.split('@')[0] || 'Member';
-  const initials = getInitials(profile?.name, user?.email);
   const streakCount = profile?.streak || 0;
   const displayedSteps = liveSteps ?? todayLog.stepsCount ?? 0;
   const calculatedSleepPreview = computeSleepHoursFromTimes(bedtimeInput, wakeInput);
@@ -714,7 +644,7 @@ export default function HomeScreen() {
 
       <View style={styles.headerRow}>
         <Pressable
-          onPress={() => setDrawerOpen(true)}
+          onPress={openDrawer}
           accessibilityRole="button"
           accessibilityLabel="Open membership, progress, and leaderboard menu"
           style={({ pressed }) => [
@@ -740,29 +670,17 @@ export default function HomeScreen() {
             onPress={() => router.push('/(tabs)/profile')}
             accessibilityRole="button"
             accessibilityLabel="Open profile"
-            style={styles.avatar}
           >
-            <Text style={styles.avatarText}>{initials}</Text>
+            <Avatar
+              name={displayName}
+              email={profile?.email || user?.email}
+              photoUrl={profile?.photoUrl}
+              size={42}
+              variant="accent"
+            />
           </Pressable>
         </View>
       </View>
-
-      <HomeSideDrawer
-        visible={drawerOpen}
-        onClose={handleCloseDrawer}
-        displayName={displayName}
-        email={profile?.email || user?.email}
-        initials={initials}
-        profile={profile}
-        subscriptionState={subscriptionState}
-        onPressPlans={handleGoPlans}
-        onPressEditMetrics={handleGoProfile}
-        onPressProgress={handleGoProgress}
-        onPressLeaderboard={handleGoLeaderboard}
-        onPressSettings={handleGoSettings}
-        onCancelAutopay={handleCancelAutopay}
-        cancellingAutopay={cancellingAutopay}
-      />
 
       {subscriptionState !== 'active' ? (
         <EmptyState
@@ -1351,21 +1269,6 @@ const styles = StyleSheet.create({
     ...Typography.caption,
     fontSize: 12,
     color: Colors.warning,
-    fontWeight: '800',
-  },
-  avatar: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: Colors.accentMuted,
-    borderWidth: 1,
-    borderColor: Colors.accentBorder,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarText: {
-    ...Typography.caption,
-    color: Colors.accent,
     fontWeight: '800',
   },
   contentBlock: {

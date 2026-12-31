@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AppButton } from '@/components/common/AppButton';
+import { Avatar } from '@/components/common/Avatar';
 import { Badge } from '@/components/common/Badge';
 import { Card } from '@/components/common/Card';
 import { EmptyState } from '@/components/common/EmptyState';
@@ -214,6 +215,13 @@ function UserGroupSection({
           return (
             <Card key={u.uid || u.email} style={styles.userCard}>
               <View style={styles.userTop}>
+                <Avatar
+                  name={u.name}
+                  email={u.email}
+                  photoUrl={u.photoUrl}
+                  size={40}
+                  variant="accent"
+                />
                 <View style={styles.userIdentity}>
                   <Text style={styles.userName}>{u.name || 'Unnamed Member'}</Text>
                   <Text style={styles.userEmail}>{u.email || '—'}</Text>

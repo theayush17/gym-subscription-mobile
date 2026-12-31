@@ -41,16 +41,25 @@ export type WorkoutLogEntry = {
   loggedAt: string;
 };
 
-export type EquipmentType = 'barbell' | 'dumbbell' | 'machine' | 'bodyweight';
-export type RawPrEquipment = 'barbell' | 'dumbbell';
-export type MuscleGroup = 'chest' | 'back' | 'legs' | 'shoulders' | 'arms';
+export type EquipmentType = 'barbell' | 'dumbbell' | 'plates' | 'machine' | 'bodyweight';
+export type RawPrEquipment = 'barbell' | 'dumbbell' | 'plates' | 'bodyweight';
+export type MuscleGroup =
+  | 'chest'
+  | 'back'
+  | 'legs'
+  | 'shoulders'
+  | 'arms'
+  | 'free_body';
+export type PrMetricType = 'weight_reps' | 'reps_only' | 'duration' | 'weighted_duration';
 
 export type PersonalRecord = {
   exerciseName: string;
   equipment?: RawPrEquipment;
   muscleGroup?: MuscleGroup;
+  metricType?: PrMetricType;
   maxWeight: number;
   maxReps: number;
+  maxDurationSeconds?: number;
   estimated1RM: number;
   achievedAt: string;
 };
@@ -92,6 +101,7 @@ export type NotificationPrefs = {
 export type LeaderboardEntry = {
   uid: string;
   name: string;
+  photoUrl?: string;
   streak: number;
   monthlyWorkouts: number;
   monthlyPoints: number;
@@ -121,6 +131,7 @@ export type UserProfile = {
   uid?: string;
   name?: string;
   email?: string;
+  photoUrl?: string;
   phoneNumber?: string;
   weight?: number;
   height?: number;

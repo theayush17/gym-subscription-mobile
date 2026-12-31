@@ -17,7 +17,7 @@ export async function requestStepSensorPermission(): Promise<boolean> {
         {
           title: 'Physical Activity Permission',
           message:
-            'Allow Gym Trainer to read your phone motion sensor for automatic daily step tracking.',
+            'Allow Eco Gym to read your phone motion sensor for automatic daily step tracking.',
           buttonPositive: 'Allow',
           buttonNegative: 'Cancel',
         }

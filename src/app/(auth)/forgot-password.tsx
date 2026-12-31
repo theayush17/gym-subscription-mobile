@@ -56,7 +56,7 @@ export default function ForgotPasswordScreen() {
       <View style={styles.header}>
         <Text style={styles.title}>Reset Password</Text>
         <Text style={styles.subtitle}>
-          Enter the email registered with your Gym Trainer account and we will send a reset link.
+          Enter the email registered with your Eco Gym account and we will send a reset link.
         </Text>
       </View>
 

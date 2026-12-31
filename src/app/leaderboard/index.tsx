@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 
 import { AppButton } from '@/components/common/AppButton';
+import { Avatar } from '@/components/common/Avatar';
 import { Badge } from '@/components/common/Badge';
 import { Card } from '@/components/common/Card';
 import { EmptyState } from '@/components/common/EmptyState';
@@ -28,12 +29,16 @@ import type {
 } from '@/types/models';
 import { getFriendlyErrorMessage } from '@/utils/errors';
 import {
+  classifyExercise,
+  formatPrDisplay,
+  getAvailableEquipmentTypes,
   getEquipmentLabel,
+  getFilteredRawExercises,
   getMonthlyWorkoutsCount,
   getMuscleGroupLabel,
   MUSCLE_GROUPS,
   rankLeaderboardByPr,
-  RAW_PR_PRESET_LIFTS,
+  type RawPrExerciseOption,
 } from '@/utils/fitness';
 import { getPlanLevelLabel } from '@/utils/subscription';
 
@@ -45,17 +50,18 @@ export default function LeaderboardScreen() {
   const [refreshing, setRefreshing] = useState(false);
 
   const [viewMode, setViewMode] = useState<'pr' | 'consistency'>('pr');
-  const [muscleFilter, setMuscleFilter] = useState<'all' | MuscleGroup>('all');
-  const [equipmentFilter, setEquipmentFilter] = useState<'all' | RawPrEquipment>('all');
-  const [liftFilter, setLiftFilter] = useState<string>('all');
+  const [muscleFilter, setMuscleFilter] = useState<'all' | MuscleGroup | null>(null);
+  const [equipmentFilter, setEquipmentFilter] = useState<'all' | RawPrEquipment | null>(null);
+  const [liftFilter, setLiftFilter] = useState<string | null>(null);
 
-  // Log Raw PR modal (Barbell & Dumbbell only)
+  // Log Raw PR modal (Progressive Category -> Type -> Exercise -> Inputs)
   const [prModalOpen, setPrModalOpen] = useState(false);
-  const [prEquipment, setPrEquipment] = useState<RawPrEquipment>('barbell');
-  const [prMuscle, setPrMuscle] = useState<MuscleGroup>('chest');
-  const [prExerciseName, setPrExerciseName] = useState('Bench Press');
+  const [prCategoryFilter, setPrCategoryFilter] = useState<'all' | MuscleGroup | null>(null);
+  const [prEquipmentFilter, setPrEquipmentFilter] = useState<'all' | RawPrEquipment | null>(null);
+  const [selectedExercise, setSelectedExercise] = useState<RawPrExerciseOption | null>(null);
   const [prWeight, setPrWeight] = useState('');
   const [prReps, setPrReps] = useState('1');
+  const [prDurationSeconds, setPrDurationSeconds] = useState('');
   const [savingPr, setSavingPr] = useState(false);
 
   const loadLeaderboard = useCallback(async () => {
@@ -65,7 +71,7 @@ export default function LeaderboardScreen() {
     } finally {
       setLoading(false);
     }
-  }, [profile, user?.uid]);
+  }, [profile, user]);
 
   useEffect(() => {
     void loadLeaderboard();
@@ -81,45 +87,120 @@ export default function LeaderboardScreen() {
     }
   };
 
+  const openPrModal = () => {
+    setPrCategoryFilter(null);
+    setPrEquipmentFilter(null);
+    setSelectedExercise(null);
+    setPrWeight('');
+    setPrReps('1');
+    setPrDurationSeconds('');
+    setPrModalOpen(true);
+  };
+
+  const availableEquipmentTypes = useMemo(() => {
+    if (muscleFilter === null) return [] as RawPrEquipment[];
+    return getAvailableEquipmentTypes(muscleFilter);
+  }, [muscleFilter]);
+
   const availableLiftChips = useMemo(() => {
-    const names = new Set<string>(RAW_PR_PRESET_LIFTS);
+    if (muscleFilter === null || equipmentFilter === null) return [] as string[];
+    const names = new Set<string>(
+      getFilteredRawExercises(muscleFilter, equipmentFilter).map((ex) => ex.name)
+    );
     for (const entry of entries) {
       for (const pr of Object.values(entry.personalRecords || {})) {
-        if (pr.exerciseName) names.add(pr.exerciseName);
+        if (!pr.exerciseName) continue;
+        const classified = classifyExercise(
+          pr.exerciseName,
+          pr.equipment,
+          pr.muscleGroup
+        );
+        if (!classified.prEligible) continue;
+        if (muscleFilter !== 'all' && classified.muscleGroup !== muscleFilter) continue;
+        if (equipmentFilter !== 'all' && classified.equipment !== equipmentFilter) continue;
+        names.add(pr.exerciseName);
       }
     }
-    return ['all', ...Array.from(names).slice(0, 12)];
-  }, [entries]);
+    return ['all', ...Array.from(names)];
+  }, [entries, equipmentFilter, muscleFilter]);
+
+  const handleSelectMuscleFilter = (nextCat: 'all' | MuscleGroup) => {
+    setMuscleFilter(nextCat);
+    setEquipmentFilter(null);
+    setLiftFilter(null);
+  };
+
+  const handleSelectEquipmentFilter = (nextEq: 'all' | RawPrEquipment) => {
+    setEquipmentFilter(nextEq);
+    setLiftFilter(null);
+  };
+
+  const modalEquipmentTypes = useMemo(() => {
+    if (prCategoryFilter === null) return [] as RawPrEquipment[];
+    return getAvailableEquipmentTypes(prCategoryFilter);
+  }, [prCategoryFilter]);
+
+  const modalExercises = useMemo(() => {
+    if (prCategoryFilter === null || prEquipmentFilter === null) {
+      return [] as RawPrExerciseOption[];
+    }
+    return getFilteredRawExercises(prCategoryFilter, prEquipmentFilter);
+  }, [prCategoryFilter, prEquipmentFilter]);
+
+  const applyModalExercise = (ex: RawPrExerciseOption) => {
+    setSelectedExercise(ex);
+    if (ex.metricType === 'reps_only' || ex.metricType === 'duration') {
+      setPrWeight('');
+    }
+  };
+
+  const handleSelectModalCategory = (nextCat: 'all' | MuscleGroup) => {
+    setPrCategoryFilter(nextCat);
+    setPrEquipmentFilter(null);
+    setSelectedExercise(null);
+  };
+
+  const handleSelectModalEquipment = (nextEq: 'all' | RawPrEquipment) => {
+    setPrEquipmentFilter(nextEq);
+    setSelectedExercise(null);
+  };
 
   const prRankings = useMemo(
     () =>
       rankLeaderboardByPr(entries, {
-        muscleFilter,
-        equipmentFilter,
-        liftFilter,
+        muscleFilter: muscleFilter ?? 'all',
+        equipmentFilter: equipmentFilter ?? 'all',
+        liftFilter: liftFilter ?? 'all',
       }),
     [entries, equipmentFilter, liftFilter, muscleFilter]
   );
 
   const handleSaveRawPr = async () => {
-    if (!user?.uid) return;
+    if (!user?.uid || !selectedExercise) return;
     setSavingPr(true);
     try {
       const saved = await saveRawPersonalRecord(user.uid, profile, {
-        exerciseName: prExerciseName,
-        equipment: prEquipment,
-        muscleGroup: prMuscle,
-        weight: Number(prWeight),
-        reps: Number(prReps) || 1,
+        exerciseName: selectedExercise.name,
+        equipment: selectedExercise.equipment,
+        muscleGroup: selectedExercise.muscleGroup,
+        metricType: selectedExercise.metricType,
+        weight: Number(prWeight) || 0,
+        reps: Number(prReps) || 0,
+        durationSeconds: Number(prDurationSeconds) || 0,
       });
       void refreshProfile(true);
       await loadLeaderboard();
       setPrModalOpen(false);
+      setPrCategoryFilter(null);
+      setPrEquipmentFilter(null);
+      setSelectedExercise(null);
       setPrWeight('');
       setPrReps('1');
+      setPrDurationSeconds('');
+      const formatted = formatPrDisplay(saved);
       Alert.alert(
-        'Raw PR Logged! 🏆',
-        `${saved.exerciseName} (${getEquipmentLabel(saved.equipment)}): ${saved.maxWeight} kg × ${saved.maxReps}`
+        'PR Logged! 🏆',
+        `${saved.exerciseName} (${getEquipmentLabel(saved.equipment)}): ${formatted.primary}`
       );
     } catch (error) {
       Alert.alert(
@@ -150,17 +231,17 @@ export default function LeaderboardScreen() {
           <Text style={styles.backText}>Back</Text>
         </Pressable>
 
-        <Pressable onPress={() => setPrModalOpen(true)} style={styles.addPrBtn}>
+        <Pressable onPress={openPrModal} style={styles.addPrBtn}>
           <Ionicons name="add-circle" size={16} color={Colors.accentTextOn} />
           <Text style={styles.addPrBtnText}>Log Raw PR</Text>
         </Pressable>
       </View>
 
       <View style={styles.header}>
-        <Text style={styles.overline}>Barbell & Dumbbell Only</Text>
+        <Text style={styles.overline}>Barbell, Dumbbell, Plates & Free Body</Text>
         <Text style={styles.title}>PR Leaderboard</Text>
         <Text style={styles.subtitle}>
-          Rankings compare raw free-weight lifts only. Machine weights are excluded.
+          Select muscle category, then type, then lift. Machine weights are excluded.
         </Text>
       </View>
 
@@ -199,7 +280,7 @@ export default function LeaderboardScreen() {
 
       {viewMode === 'pr' ? (
         <>
-          {/* Muscle Category Bar */}
+          {/* 1. Muscle Category Bar */}
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -210,7 +291,7 @@ export default function LeaderboardScreen() {
               return (
                 <Pressable
                   key={cat}
-                  onPress={() => setMuscleFilter(cat)}
+                  onPress={() => handleSelectMuscleFilter(cat)}
                   style={[styles.filterChip, active && styles.filterChipActive]}
                 >
                   <Text
@@ -226,66 +307,76 @@ export default function LeaderboardScreen() {
             })}
           </ScrollView>
 
-          {/* Equipment Filter Bar (Raw Barbell / Dumbbell Only) */}
-          <View style={styles.eqTabs}>
-            {(
-              [
-                { key: 'all', label: 'All Raw' },
-                { key: 'barbell', label: 'Barbell' },
-                { key: 'dumbbell', label: 'Dumbbell' },
-              ] as const
-            ).map((eq) => {
-              const active = equipmentFilter === eq.key;
-              return (
-                <Pressable
-                  key={eq.key}
-                  onPress={() => setEquipmentFilter(eq.key)}
-                  style={[styles.eqTab, active && styles.eqTabActive]}
-                >
-                  <Text
-                    style={[styles.eqTabText, active && styles.eqTabTextActive]}
+          {/* 2. Equipment Type Bar (shown after user selects Muscle Category) */}
+          {muscleFilter !== null ? (
+            <View style={styles.eqTabs}>
+              {(
+                [
+                  { key: 'all' as const, label: 'All Types' },
+                  ...availableEquipmentTypes.map((eq) => ({
+                    key: eq,
+                    label: getEquipmentLabel(eq),
+                  })),
+                ]
+              ).map((eq) => {
+                const active = equipmentFilter === eq.key;
+                return (
+                  <Pressable
+                    key={eq.key}
+                    onPress={() => handleSelectEquipmentFilter(eq.key)}
+                    style={[styles.eqTab, active && styles.eqTabActive]}
                   >
-                    {eq.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
+                    <Text
+                      style={[styles.eqTabText, active && styles.eqTabTextActive]}
+                    >
+                      {eq.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : (
+            <Text style={styles.stepHint}>
+              Tap a muscle category above to choose type and lift.
+            </Text>
+          )}
 
-          {/* Specific Lift Filter Chips */}
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.filterRow}
-          >
-            {availableLiftChips.map((lift) => {
-              const active = liftFilter === lift;
-              return (
-                <Pressable
-                  key={lift}
-                  onPress={() => setLiftFilter(lift)}
-                  style={[styles.liftChip, active && styles.liftChipActive]}
-                >
-                  <Text
-                    style={[
-                      styles.liftChipText,
-                      active && styles.liftChipTextActive,
-                    ]}
+          {/* 3. Specific Lift Filter Chips (shown after user selects Equipment Type) */}
+          {muscleFilter !== null && equipmentFilter !== null ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.filterRow}
+            >
+              {availableLiftChips.map((lift) => {
+                const active = liftFilter === lift;
+                return (
+                  <Pressable
+                    key={lift}
+                    onPress={() => setLiftFilter(lift)}
+                    style={[styles.liftChip, active && styles.liftChipActive]}
                   >
-                    {lift === 'all' ? 'All Lifts' : lift}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
+                    <Text
+                      style={[
+                        styles.liftChipText,
+                        active && styles.liftChipTextActive,
+                      ]}
+                    >
+                      {lift === 'all' ? 'All Lifts' : lift}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          ) : null}
 
           {prRankings.length === 0 ? (
             <EmptyState
               icon="barbell-outline"
               title="No Raw PRs in This Filter"
-              message="Log a raw Barbell or Dumbbell lift using Log Raw PR above or inside any Workout."
+              message="Log a raw Barbell, Dumbbell, Plates, or Free Body PR using Log Raw PR above."
               actionLabel="Log Raw PR"
-              onAction={() => setPrModalOpen(true)}
+              onAction={openPrModal}
             />
           ) : (
             <Card style={styles.listCard}>
@@ -308,6 +399,12 @@ export default function LeaderboardScreen() {
                       >
                         <Text style={styles.rankNum}>#{idx + 1}</Text>
                       </View>
+                      <Avatar
+                        name={row.name}
+                        photoUrl={row.photoUrl}
+                        size={36}
+                        variant={isMe ? 'solid' : 'accent'}
+                      />
                       <View style={styles.rankInfo}>
                         <Text style={styles.rankName} numberOfLines={1}>
                           {row.name} {isMe ? '(You)' : ''}
@@ -321,10 +418,10 @@ export default function LeaderboardScreen() {
                     </View>
                     <View style={styles.prRight}>
                       <Text style={styles.pointsText}>
-                        {row.bestPr.maxWeight} kg × {row.bestPr.maxReps}
+                        {formatPrDisplay(row.bestPr).primary}
                       </Text>
                       <Text style={styles.e1rmText}>
-                        1RM ~{row.bestPr.estimated1RM}kg
+                        {formatPrDisplay(row.bestPr).secondary}
                       </Text>
                     </View>
                   </View>
@@ -371,6 +468,12 @@ export default function LeaderboardScreen() {
                     >
                       <Text style={styles.rankNum}>#{idx + 1}</Text>
                     </View>
+                    <Avatar
+                      name={entry.name}
+                      photoUrl={entry.photoUrl}
+                      size={36}
+                      variant={isMe ? 'solid' : 'accent'}
+                    />
                     <View style={styles.rankInfo}>
                       <Text style={styles.rankName} numberOfLines={1}>
                         {entry.name} {isMe ? '(You)' : ''}
@@ -389,136 +492,208 @@ export default function LeaderboardScreen() {
         </>
       )}
 
-      {/* Log Raw PR Modal (Barbell / Dumbbell Only) */}
+      {/* Log Raw PR Modal (Category-wise Barbell, Dumbbell & Free Body) */}
       <Modal
         visible={prModalOpen}
         transparent
-        animationType="slide"
+        animationType="fade"
         onRequestClose={() => {
           if (!savingPr) setPrModalOpen(false);
         }}
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalSheet}>
-            <Text style={styles.modalTitle}>Log Raw PR (Barbell / Dumbbell)</Text>
-            <Text style={styles.modalSub}>
-              Machine & cable weights are not permitted. Only raw Barbell or Dumbbell lifts count.
-            </Text>
-
-            <Text style={styles.fieldLabel}>Equipment</Text>
-            <View style={styles.eqTabs}>
-              {(['barbell', 'dumbbell'] as RawPrEquipment[]).map((eq) => (
-                <Pressable
-                  key={eq}
-                  onPress={() => setPrEquipment(eq)}
-                  style={[styles.eqTab, prEquipment === eq && styles.eqTabActive]}
-                >
-                  <Text
-                    style={[
-                      styles.eqTabText,
-                      prEquipment === eq && styles.eqTabTextActive,
-                    ]}
-                  >
-                    {eq === 'barbell' ? 'Barbell' : 'Dumbbell'}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-
-            <Text style={styles.fieldLabel}>Muscle Category</Text>
             <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.filterRow}
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.modalScrollContent}
             >
-              {MUSCLE_GROUPS.map((m) => (
-                <Pressable
-                  key={m.key}
-                  onPress={() => setPrMuscle(m.key)}
-                  style={[
-                    styles.filterChip,
-                    prMuscle === m.key && styles.filterChipActive,
-                  ]}
-                >
-                  <Text
+              <Text style={styles.modalTitle}>Log Raw PR</Text>
+              <Text style={styles.modalSub}>
+                Choose a muscle category and type to pick its sub-category exercise. Machine weights are excluded.
+              </Text>
+
+              <Text style={styles.fieldLabel}>1. Muscle Category</Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.filterRow}
+              >
+                {(['all', ...MUSCLE_GROUPS.map((m) => m.key)] as const).map((cat) => (
+                  <Pressable
+                    key={cat}
+                    onPress={() => handleSelectModalCategory(cat)}
                     style={[
-                      styles.filterChipText,
-                      prMuscle === m.key && styles.filterChipTextActive,
+                      styles.filterChip,
+                      prCategoryFilter === cat && styles.filterChipActive,
                     ]}
                   >
-                    {m.label}
+                    <Text
+                      style={[
+                        styles.filterChipText,
+                        prCategoryFilter === cat && styles.filterChipTextActive,
+                      ]}
+                    >
+                      {cat === 'all' ? 'All Muscles' : getMuscleGroupLabel(cat)}
+                    </Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+
+              {prCategoryFilter !== null ? (
+                <>
+                  <Text style={styles.fieldLabel}>2. Equipment Type</Text>
+                  <View style={styles.eqTabs}>
+                    {(
+                      [
+                        { key: 'all' as const, label: 'All Types' },
+                        ...modalEquipmentTypes.map((eq) => ({
+                          key: eq,
+                          label: getEquipmentLabel(eq),
+                        })),
+                      ]
+                    ).map((eq) => (
+                      <Pressable
+                        key={eq.key}
+                        onPress={() => handleSelectModalEquipment(eq.key)}
+                        style={[
+                          styles.eqTab,
+                          prEquipmentFilter === eq.key && styles.eqTabActive,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.eqTabText,
+                            prEquipmentFilter === eq.key && styles.eqTabTextActive,
+                          ]}
+                        >
+                          {eq.label}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </>
+              ) : (
+                <Text style={styles.stepHint}>
+                  Step 1: Select a muscle category to choose equipment type.
+                </Text>
+              )}
+
+              {prCategoryFilter !== null && prEquipmentFilter !== null ? (
+                <>
+                  <Text style={styles.fieldLabel}>
+                    3. Exercise Sub-Category ({modalExercises.length})
                   </Text>
-                </Pressable>
-              ))}
+                  <View style={styles.exerciseWrap}>
+                    {modalExercises.map((ex) => {
+                      const active = selectedExercise?.name === ex.name;
+                      return (
+                        <Pressable
+                          key={ex.name}
+                          onPress={() => applyModalExercise(ex)}
+                          style={[styles.liftChip, active && styles.liftChipActive]}
+                        >
+                          <Text
+                            style={[
+                              styles.liftChipText,
+                              active && styles.liftChipTextActive,
+                            ]}
+                          >
+                            {ex.name}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </>
+              ) : prCategoryFilter !== null ? (
+                <Text style={styles.stepHint}>
+                  Step 2: Select an equipment type to choose your exercise.
+                </Text>
+              ) : null}
+
+              {selectedExercise ? (
+                selectedExercise.metricType === 'duration' ||
+                selectedExercise.metricType === 'weighted_duration' ? (
+                  <View style={styles.weightRepsRow}>
+                    {selectedExercise.metricType === 'weighted_duration' ? (
+                      <TextInput
+                        value={prWeight}
+                        onChangeText={(t) => setPrWeight(t.replace(/[^0-9.]/g, ''))}
+                        placeholder="Added Weight (kg)"
+                        placeholderTextColor={Colors.textMuted}
+                        keyboardType="decimal-pad"
+                        style={[styles.input, styles.halfInput]}
+                      />
+                    ) : null}
+                    <TextInput
+                      value={prDurationSeconds}
+                      onChangeText={(t) => setPrDurationSeconds(t.replace(/\D/g, ''))}
+                      placeholder="Plank Time (seconds, e.g. 120)"
+                      placeholderTextColor={Colors.textMuted}
+                      keyboardType="number-pad"
+                      style={[styles.input, styles.halfInput]}
+                    />
+                  </View>
+                ) : selectedExercise.metricType === 'reps_only' ? (
+                  <View style={styles.weightRepsRow}>
+                    <TextInput
+                      value={prReps}
+                      onChangeText={(t) => setPrReps(t.replace(/\D/g, ''))}
+                      placeholder="Total Reps (e.g. 40)"
+                      placeholderTextColor={Colors.textMuted}
+                      keyboardType="number-pad"
+                      style={[styles.input, styles.halfInput]}
+                    />
+                    <TextInput
+                      value={prWeight}
+                      onChangeText={(t) => setPrWeight(t.replace(/[^0-9.]/g, ''))}
+                      placeholder="Extra kg (optional)"
+                      placeholderTextColor={Colors.textMuted}
+                      keyboardType="decimal-pad"
+                      style={[styles.input, styles.halfInput]}
+                    />
+                  </View>
+                ) : (
+                  <View style={styles.weightRepsRow}>
+                    <TextInput
+                      value={prWeight}
+                      onChangeText={(t) => setPrWeight(t.replace(/[^0-9.]/g, ''))}
+                      placeholder="Weight (kg)"
+                      placeholderTextColor={Colors.textMuted}
+                      keyboardType="decimal-pad"
+                      style={[styles.input, styles.halfInput]}
+                    />
+                    <TextInput
+                      value={prReps}
+                      onChangeText={(t) => setPrReps(t.replace(/\D/g, ''))}
+                      placeholder="Reps"
+                      placeholderTextColor={Colors.textMuted}
+                      keyboardType="number-pad"
+                      style={[styles.input, styles.halfInput]}
+                    />
+                  </View>
+                )
+              ) : prCategoryFilter !== null && prEquipmentFilter !== null ? (
+                <Text style={styles.stepHint}>
+                  Step 3: Tap an exercise above to enter your PR.
+                </Text>
+              ) : null}
+
+              <View style={styles.modalBtns}>
+                <AppButton
+                  title="Save Raw PR"
+                  onPress={() => void handleSaveRawPr()}
+                  loading={savingPr}
+                  disabled={!selectedExercise}
+                />
+                <AppButton
+                  title="Cancel"
+                  onPress={() => setPrModalOpen(false)}
+                  variant="secondary"
+                  disabled={savingPr}
+                />
+              </View>
             </ScrollView>
-
-            <Text style={styles.fieldLabel}>Quick Lift Preset</Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.filterRow}
-            >
-              {RAW_PR_PRESET_LIFTS.map((lift) => (
-                <Pressable
-                  key={lift}
-                  onPress={() => setPrExerciseName(lift)}
-                  style={[
-                    styles.liftChip,
-                    prExerciseName === lift && styles.liftChipActive,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.liftChipText,
-                      prExerciseName === lift && styles.liftChipTextActive,
-                    ]}
-                  >
-                    {lift}
-                  </Text>
-                </Pressable>
-              ))}
-            </ScrollView>
-
-            <TextInput
-              value={prExerciseName}
-              onChangeText={setPrExerciseName}
-              placeholder="Lift name (e.g. Bench Press)"
-              placeholderTextColor={Colors.textMuted}
-              style={styles.input}
-            />
-
-            <View style={styles.weightRepsRow}>
-              <TextInput
-                value={prWeight}
-                onChangeText={(t) => setPrWeight(t.replace(/[^0-9.]/g, ''))}
-                placeholder="Weight (kg)"
-                placeholderTextColor={Colors.textMuted}
-                keyboardType="decimal-pad"
-                style={[styles.input, styles.halfInput]}
-              />
-              <TextInput
-                value={prReps}
-                onChangeText={(t) => setPrReps(t.replace(/\D/g, ''))}
-                placeholder="Reps"
-                placeholderTextColor={Colors.textMuted}
-                keyboardType="number-pad"
-                style={[styles.input, styles.halfInput]}
-              />
-            </View>
-
-            <View style={styles.modalBtns}>
-              <AppButton
-                title="Save Raw PR"
-                onPress={() => void handleSaveRawPr()}
-                loading={savingPr}
-              />
-              <AppButton
-                title="Cancel"
-                onPress={() => setPrModalOpen(false)}
-                variant="secondary"
-                disabled={savingPr}
-              />
-            </View>
           </View>
         </View>
       </Modal>
@@ -623,10 +798,13 @@ const styles = StyleSheet.create({
   },
   eqTabs: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: Spacing.xs,
   },
   eqTab: {
-    flex: 1,
+    flexGrow: 1,
+    minWidth: 74,
+    paddingHorizontal: Spacing.sm + 2,
     paddingVertical: 7,
     borderRadius: Radius.md,
     backgroundColor: Colors.surface,
@@ -779,13 +957,27 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   modalSheet: {
+    maxHeight: '86%',
     backgroundColor: Colors.surface,
     borderTopLeftRadius: Radius.xl,
     borderTopRightRadius: Radius.xl,
     borderTopWidth: 1,
     borderColor: Colors.border,
     padding: Spacing.xl,
+  },
+  modalScrollContent: {
     gap: Spacing.sm + 2,
+    paddingBottom: Spacing.sm,
+  },
+  exerciseWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Spacing.xs,
+  },
+  stepHint: {
+    ...Typography.caption,
+    color: Colors.textMuted,
+    fontStyle: 'italic',
   },
   modalTitle: {
     ...Typography.h2,

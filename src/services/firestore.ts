@@ -32,6 +32,7 @@ import type {
   MuscleGroup,
   NotificationPrefs,
   PersonalRecord,
+  PrMetricType,
   RawPrEquipment,
   TransactionRecord,
   UserProfile,
@@ -42,6 +43,7 @@ import type {
 } from '@/types/models';
 import { calculateBmi, getBmiCategory } from '@/utils/bmi';
 import {
+  classifyExercise,
   computeNextStreak,
   estimate1RM,
   evaluateWorkoutAndPrs,
@@ -155,6 +157,7 @@ async function syncLeaderboardBestEffort(
       {
         uid,
         name: profile.name || profile.email?.split('@')[0] || 'Member',
+        photoUrl: profile.photoUrl || '',
         streak: nextStreak,
         monthlyWorkouts,
         monthlyPoints,
@@ -166,6 +169,33 @@ async function syncLeaderboardBestEffort(
     );
   } catch {
     // Non-fatal if leaderboard rules have not been deployed yet
+  }
+}
+
+export async function updateUserProfilePhoto(
+  uid: string,
+  currentProfile: UserProfile | null,
+  photoUrl: string
+): Promise<void> {
+  const db = getFirebaseDb();
+  const nowIso = new Date().toISOString();
+  await setDoc(
+    doc(db, 'users', uid),
+    {
+      uid,
+      photoUrl,
+      updatedAt: nowIso,
+    },
+    { merge: true }
+  );
+
+  if (currentProfile) {
+    await syncLeaderboardBestEffort(
+      uid,
+      { ...currentProfile, photoUrl },
+      currentProfile.streak || 0,
+      currentProfile.dailyLogs || {}
+    );
   }
 }
 
@@ -353,8 +383,10 @@ export async function saveRawPersonalRecord(
     exerciseName: string;
     equipment: RawPrEquipment;
     muscleGroup: MuscleGroup;
+    metricType?: PrMetricType;
     weight: number;
     reps: number;
+    durationSeconds?: number;
   }
 ): Promise<PersonalRecord> {
   const trimmedName = input.exerciseName.trim();
@@ -363,20 +395,42 @@ export async function saveRawPersonalRecord(
   }
   if (isMachineExerciseName(trimmedName)) {
     throw new Error(
-      'Machine weights are excluded from PRs. Enter a raw Barbell or Dumbbell lift only.'
+      'Machine weights are excluded from PRs. Enter a raw Barbell, Dumbbell, or Free Body exercise only.'
     );
   }
-  if (!Number.isFinite(input.weight) || input.weight <= 0) {
-    throw new Error('Enter a valid weight in kg.');
-  }
-  if (!Number.isFinite(input.reps) || input.reps <= 0) {
-    throw new Error('Enter valid reps.');
+
+  const metricType =
+    input.metricType ||
+    classifyExercise(trimmedName, input.equipment, input.muscleGroup).metricType;
+
+  const weight = Number(input.weight) || 0;
+  const reps = Number(input.reps) || 0;
+  const durationSeconds = Number(input.durationSeconds) || 0;
+
+  if (metricType === 'duration' || metricType === 'weighted_duration') {
+    if (durationSeconds <= 0) {
+      throw new Error('Enter total plank time in seconds (e.g. 90).');
+    }
+    if (metricType === 'weighted_duration' && weight <= 0) {
+      throw new Error('Enter added weight in kg for Weighted Plank.');
+    }
+  } else if (metricType === 'reps_only') {
+    if (reps <= 0) {
+      throw new Error('Enter total reps completed.');
+    }
+  } else {
+    if (weight <= 0 && input.equipment !== 'bodyweight') {
+      throw new Error('Enter a valid weight in kg.');
+    }
+    if (reps <= 0) {
+      throw new Error('Enter valid reps.');
+    }
   }
 
   const db = getFirebaseDb();
   const key = normalizeExerciseKey(trimmedName);
   const nowIso = new Date().toISOString();
-  const e1rm = estimate1RM(input.weight, input.reps);
+  const e1rm = weight > 0 && reps > 0 ? estimate1RM(weight, reps) : 0;
   const existingPrs = { ...(currentProfile?.personalRecords || {}) };
   const prev = existingPrs[key];
 
@@ -384,8 +438,18 @@ export async function saveRawPersonalRecord(
     exerciseName: trimmedName,
     equipment: input.equipment,
     muscleGroup: input.muscleGroup,
-    maxWeight: Math.max(input.weight, prev?.maxWeight || 0),
-    maxReps: input.weight >= (prev?.maxWeight || 0) ? input.reps : prev?.maxReps || input.reps,
+    metricType,
+    maxWeight: Math.max(weight, prev?.maxWeight || 0),
+    maxReps:
+      metricType === 'duration' || metricType === 'weighted_duration'
+        ? 0
+        : weight > (prev?.maxWeight || 0)
+        ? reps
+        : Math.max(reps, prev?.maxReps || 0),
+    maxDurationSeconds:
+      metricType === 'duration' || metricType === 'weighted_duration'
+        ? Math.max(durationSeconds, prev?.maxDurationSeconds || 0)
+        : prev?.maxDurationSeconds || 0,
     estimated1RM: Math.max(e1rm, prev?.estimated1RM || 0),
     achievedAt: nowIso,
   };
@@ -497,6 +561,7 @@ export async function fetchLeaderboardEntries(
     {
       uid,
       name: currentProfile.name || 'You',
+      photoUrl: currentProfile.photoUrl || '',
       streak,
       monthlyWorkouts,
       monthlyPoints: monthlyWorkouts * 20 + streak * 10,

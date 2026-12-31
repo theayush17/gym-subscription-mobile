@@ -114,7 +114,7 @@ export async function processPlanPayment({
         key: AppConfig.razorpayKeyId,
         amount: sub.amount,
         currency: sub.currency || 'INR',
-        name: 'Gym Trainer',
+        name: 'Eco Gym',
         description: `${plan.name} (Monthly AutoPay)`,
         subscription_id: sub.subscription_id,
         recurring: true,
@@ -221,7 +221,7 @@ export async function processPlanPayment({
       key: AppConfig.razorpayKeyId,
       amount: order.amount,
       currency: order.currency || 'INR',
-      name: 'Gym Trainer',
+      name: 'Eco Gym',
       description: `${plan.name} (Monthly)`,
       order_id: order.order_id,
       prefill: {

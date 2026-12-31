@@ -37,7 +37,6 @@ import {
   getDietPreferenceLabel,
   getEquipmentLabel,
   getGoalLabel,
-  getLastExercisePerformance,
   isMachineExerciseName,
   MUSCLE_GROUPS,
   normalizeExerciseKey,
@@ -131,6 +130,28 @@ export const ContentSection = React.memo(function ContentSection({
     selectedTitleRef.current = selectedItem?.title;
   }, [selectedItem]);
 
+  // Pre-index last weight & reps per exercise once per workoutLogs update for O(1) lookup
+  const lastPerformanceMap = useMemo(() => {
+    const map = new Map<string, { weight: number; reps: number; date: string }>();
+    for (const log of profile?.workoutLogs || []) {
+      for (const ex of log.exercises || []) {
+        const key = normalizeExerciseKey(ex.name);
+        if (map.has(key)) continue;
+        const bestSet = [...(ex.sets || [])]
+          .filter((s) => s.weight > 0 || s.reps > 0)
+          .sort((a, b) => b.weight - a.weight)[0];
+        if (bestSet) {
+          map.set(key, {
+            weight: bestSet.weight,
+            reps: bestSet.reps,
+            date: log.date,
+          });
+        }
+      }
+    }
+    return map;
+  }, [profile?.workoutLogs]);
+
   useEffect(() => {
     if (!restRunning) return;
 
@@ -219,7 +240,7 @@ export const ContentSection = React.memo(function ContentSection({
     if (item.type === 'workout') {
       const parsed = parseExercisesFromContent(item.content, item.title);
       const drafts: ExerciseDraft[] = parsed.map((ex) => {
-        const last = getLastExercisePerformance(profile?.workoutLogs, ex.name);
+        const last = lastPerformanceMap.get(normalizeExerciseKey(ex.name));
         const classified = classifyExercise(ex.name);
         return {
           name: ex.name,
@@ -296,7 +317,7 @@ export const ContentSection = React.memo(function ContentSection({
       );
       return;
     }
-    const last = getLastExercisePerformance(profile?.workoutLogs, trimmed);
+    const last = lastPerformanceMap.get(normalizeExerciseKey(trimmed));
     setExerciseDrafts((prev) => [
       ...prev,
       {
@@ -531,7 +552,7 @@ export const ContentSection = React.memo(function ContentSection({
       <Modal
         visible={Boolean(selectedItem)}
         transparent
-        animationType="slide"
+        animationType="fade"
         onRequestClose={closeDetailModal}
       >
         <View style={styles.modalBackdrop}>
@@ -656,9 +677,8 @@ export const ContentSection = React.memo(function ContentSection({
                           Workout Logger (Barbell & Dumbbell count toward PR)
                         </Text>
                         {exerciseDrafts.map((ex, exIdx) => {
-                          const lastPerf = getLastExercisePerformance(
-                            profile?.workoutLogs,
-                            ex.name
+                          const lastPerf = lastPerformanceMap.get(
+                            normalizeExerciseKey(ex.name)
                           );
                           const isPrEligible =
                             ex.equipment === 'barbell' || ex.equipment === 'dumbbell';
@@ -1528,7 +1548,7 @@ const styles = StyleSheet.create({
   },
   mealCardEaten: {
     borderColor: Colors.accentBorder,
-    backgroundColor: 'rgba(163, 230, 53, 0.06)',
+    backgroundColor: 'rgba(230, 185, 66, 0.08)',
   },
   mealTop: {
     flexDirection: 'row',

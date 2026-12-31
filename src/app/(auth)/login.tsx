@@ -1,13 +1,14 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Link } from 'expo-router';
 import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AppButton } from '@/components/common/AppButton';
 import { AppInput } from '@/components/common/AppInput';
 import { Card } from '@/components/common/Card';
 import { ConfigWarningBanner } from '@/components/common/ConfigWarningBanner';
 import { ScreenContainer } from '@/components/common/ScreenContainer';
+import { APP_BRANDING } from '@/constants/branding';
 import { Colors, Radius, Spacing, Typography } from '@/constants/theme';
 import { loginWithEmail } from '@/services/auth';
 import { getFriendlyErrorMessage } from '@/utils/errors';
@@ -46,8 +47,13 @@ export default function LoginScreen() {
 
       <View style={styles.brandBlock}>
         <View style={styles.logoMark}>
-          <Ionicons name="barbell" size={28} color={Colors.accentTextOn} />
+          <Image
+            source={APP_BRANDING.customLogoSource!}
+            style={styles.logoImage}
+            resizeMode="contain"
+          />
         </View>
+        <Text style={styles.brandName}>{APP_BRANDING.name.toUpperCase()}</Text>
         <Text style={styles.title}>Welcome Back</Text>
         <Text style={styles.subtitle}>
           Sign in to access your workouts, diet plans, and membership.
@@ -131,13 +137,24 @@ const styles = StyleSheet.create({
     gap: Spacing.sm,
   },
   logoMark: {
-    width: 56,
-    height: 56,
+    width: 66,
+    height: 66,
     borderRadius: Radius.lg,
-    backgroundColor: Colors.accent,
+    backgroundColor: Colors.surface,
+    borderWidth: 1.5,
+    borderColor: Colors.accentBorder,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: Spacing.xs,
+  },
+  logoImage: {
+    width: 46,
+    height: 46,
+  },
+  brandName: {
+    ...Typography.overline,
+    color: Colors.accent,
+    letterSpacing: 2.2,
   },
   title: {
     ...Typography.hero,

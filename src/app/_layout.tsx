@@ -3,7 +3,9 @@ import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect } from 'react';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { View } from 'react-native';
 
+import { AnimatedLaunchScreen } from '@/components/common/AnimatedLaunchScreen';
 import { Colors } from '@/constants/theme';
 import { AuthProvider, useAuth } from '@/hooks/useAuth';
 
@@ -13,12 +15,7 @@ function RootNavigator() {
   const { user, loading, authLoading, subscriptionState } = useAuth();
   const segments = useSegments();
   const router = useRouter();
-
-  useEffect(() => {
-    if (!authLoading) {
-      void SplashScreen.hideAsync();
-    }
-  }, [authLoading]);
+  const isAppReady = !authLoading && (!user || !loading);
 
   useEffect(() => {
     if (authLoading) return;
@@ -47,23 +44,26 @@ function RootNavigator() {
   }, [authLoading, loading, router, segments, subscriptionState, user]);
 
   return (
-    <Stack
-      screenOptions={{
-        headerShown: false,
-        contentStyle: { backgroundColor: Colors.background },
-        animation: 'fade',
-      }}
-    >
-      <Stack.Screen name="index" />
-      <Stack.Screen name="(auth)" />
-      <Stack.Screen name="(tabs)" />
-      <Stack.Screen name="payment" />
-      <Stack.Screen name="admin" />
-      <Stack.Screen name="progress/index" />
-      <Stack.Screen name="leaderboard/index" />
-      <Stack.Screen name="settings/index" />
-      <Stack.Screen name="dashboard/index" />
-    </Stack>
+    <View style={{ flex: 1, backgroundColor: Colors.background }}>
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          contentStyle: { backgroundColor: Colors.background },
+          animation: 'fade',
+        }}
+      >
+        <Stack.Screen name="index" />
+        <Stack.Screen name="(auth)" />
+        <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="payment" />
+        <Stack.Screen name="admin" />
+        <Stack.Screen name="progress/index" />
+        <Stack.Screen name="leaderboard/index" />
+        <Stack.Screen name="settings/index" />
+        <Stack.Screen name="dashboard/index" />
+      </Stack>
+      <AnimatedLaunchScreen isAppReady={isAppReady} />
+    </View>
   );
 }
 

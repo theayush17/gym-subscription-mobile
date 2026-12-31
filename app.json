@@ -1,13 +1,13 @@
 {
   "expo": {
-    "name": "Gym Trainer",
+    "name": "Eco Gym",
     "slug": "gym-subscription-mobile",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "gymtrainer",
     "userInterfaceStyle": "dark",
-    "backgroundColor": "#101114",
+    "backgroundColor": "#09090D",
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.gymtrainer.mobile",
@@ -24,7 +24,7 @@
       "package": "com.gymtrainer.mobile",
       "versionCode": 1,
       "adaptiveIcon": {
-        "backgroundColor": "#101114",
+        "backgroundColor": "#09090D",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
@@ -34,7 +34,8 @@
         "android.permission.ACCESS_NETWORK_STATE",
         "android.permission.VIBRATE",
         "android.permission.POST_NOTIFICATIONS",
-        "android.permission.ACTIVITY_RECOGNITION"
+        "android.permission.ACTIVITY_RECOGNITION",
+        "android.permission.READ_MEDIA_IMAGES"
       ],
       "predictiveBackGestureEnabled": false
     },
@@ -47,9 +48,9 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#101114",
+          "backgroundColor": "#09090D",
           "image": "./assets/images/splash-icon.png",
-          "imageWidth": 96
+          "imageWidth": 112
         }
       ],
       "./plugins/withAndroidReleaseSigning.js"

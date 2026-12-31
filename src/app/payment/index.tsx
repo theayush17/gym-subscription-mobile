@@ -167,7 +167,7 @@ export default function PaymentCheckoutScreen() {
       <View style={styles.securityNote}>
         <Ionicons name="shield-checkmark-outline" size={18} color={Colors.success} />
         <Text style={styles.securityText}>
-          Orders are created and cryptographically verified on the Gym Trainer server before activating your subscription.
+          Orders are created and cryptographically verified on the Eco Gym server before activating your subscription.
         </Text>
       </View>
 

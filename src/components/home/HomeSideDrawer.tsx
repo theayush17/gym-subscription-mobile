@@ -1,9 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Animated,
+  BackHandler,
   Easing,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { Avatar } from '@/components/common/Avatar';
 import { BmiSummaryCard } from '@/components/home/BmiSummaryCard';
 import { MembershipCard } from '@/components/home/MembershipCard';
 import { Colors, Radius, Spacing, Typography } from '@/constants/theme';
@@ -23,7 +24,6 @@ type HomeSideDrawerProps = {
   onClose: () => void;
   displayName: string;
   email?: string | null;
-  initials: string;
   profile: UserProfile | null;
   subscriptionState: SubscriptionState;
   onPressPlans: () => void;
@@ -40,7 +40,6 @@ export const HomeSideDrawer = React.memo(function HomeSideDrawer({
   onClose,
   displayName,
   email,
-  initials,
   profile,
   subscriptionState,
   onPressPlans,
@@ -55,43 +54,31 @@ export const HomeSideDrawer = React.memo(function HomeSideDrawer({
   const { width } = useWindowDimensions();
   const drawerWidth = Math.min(Math.round(width * 0.86), 360);
 
-  const [mounted, setMounted] = useState(visible);
-  const mountedRef = useRef(visible);
   const [progress] = useState(() => new Animated.Value(visible ? 1 : 0));
+  const lastVisibleRef = useRef(visible);
 
   useEffect(() => {
-    if (visible) {
-      if (!mountedRef.current) {
-        mountedRef.current = true;
-        setMounted(true);
-      }
-      Animated.timing(progress, {
-        toValue: 1,
-        duration: 165,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }).start();
-      return;
-    }
+    if (lastVisibleRef.current === visible) return;
+    lastVisibleRef.current = visible;
 
-    if (mountedRef.current) {
-      Animated.timing(progress, {
-        toValue: 0,
-        duration: 135,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }).start(({ finished }) => {
-        if (finished) {
-          mountedRef.current = false;
-          setMounted(false);
-        }
-      });
-    }
+    Animated.timing(progress, {
+      toValue: visible ? 1 : 0,
+      duration: visible ? 155 : 125,
+      easing: visible ? Easing.out(Easing.cubic) : Easing.in(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
   }, [progress, visible]);
 
-  if (!mounted) {
-    return null;
-  }
+  useEffect(() => {
+    if (!visible) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      onClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [onClose, visible]);
+
+  const handleClose = useCallback(() => onClose(), [onClose]);
 
   const translateX = progress.interpolate({
     inputRange: [0, 1],
@@ -99,109 +86,107 @@ export const HomeSideDrawer = React.memo(function HomeSideDrawer({
   });
 
   return (
-    <Modal
-      visible={mounted}
-      transparent
-      animationType="none"
-      statusBarTranslucent
-      onRequestClose={onClose}
+    <View
+      pointerEvents={visible ? 'auto' : 'none'}
+      style={styles.overlayRoot}
     >
-      <View style={styles.root}>
-        <Animated.View style={[styles.backdrop, { opacity: progress }]}>
-          <Pressable
-            style={styles.backdropPress}
-            onPress={onClose}
-            accessibilityRole="button"
-            accessibilityLabel="Close side menu"
-          />
-        </Animated.View>
+      <Animated.View style={[styles.backdrop, { opacity: progress }]}>
+        <Pressable
+          style={styles.backdropPress}
+          onPress={handleClose}
+          accessibilityRole="button"
+          accessibilityLabel="Close side menu"
+        />
+      </Animated.View>
 
-        <Animated.View
-          renderToHardwareTextureAndroid
-          style={[
-            styles.drawer,
-            {
-              width: drawerWidth,
-              paddingTop: Math.max(insets.top + Spacing.sm, Spacing.lg),
-              paddingBottom: Math.max(insets.bottom + Spacing.md, Spacing.xl),
-              transform: [{ translateX }],
-            },
-          ]}
-        >
-          <View style={styles.drawerHeader}>
-            <View style={styles.userBlock}>
-              <View style={styles.avatar}>
-                <Text style={styles.avatarText}>{initials}</Text>
-              </View>
-              <View style={styles.userTextWrap}>
-                <Text style={styles.overline}>Member Hub</Text>
-                <Text style={styles.userName} numberOfLines={1}>
-                  {displayName}
+      <Animated.View
+        renderToHardwareTextureAndroid
+        style={[
+          styles.drawer,
+          {
+            width: drawerWidth,
+            paddingTop: Math.max(insets.top + Spacing.sm, Spacing.lg),
+            paddingBottom: Math.max(insets.bottom + Spacing.md, Spacing.xl),
+            transform: [{ translateX }],
+          },
+        ]}
+      >
+        <View style={styles.drawerHeader}>
+          <View style={styles.userBlock}>
+            <Avatar
+              name={displayName}
+              email={email}
+              photoUrl={profile?.photoUrl}
+              size={44}
+            />
+            <View style={styles.userTextWrap}>
+              <Text style={styles.overline}>Member Hub</Text>
+              <Text style={styles.userName} numberOfLines={1}>
+                {displayName}
+              </Text>
+              {email ? (
+                <Text style={styles.userEmail} numberOfLines={1}>
+                  {email}
                 </Text>
-                {email ? (
-                  <Text style={styles.userEmail} numberOfLines={1}>
-                    {email}
-                  </Text>
-                ) : null}
-              </View>
+              ) : null}
             </View>
-
-            <Pressable
-              onPress={onClose}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel="Close side menu"
-              style={({ pressed }) => [
-                styles.closeButton,
-                pressed && styles.closeButtonPressed,
-              ]}
-            >
-              <Ionicons name="close" size={20} color={Colors.textPrimary} />
-            </Pressable>
           </View>
 
-          <ScrollView
-            style={styles.scroll}
-            contentContainerStyle={styles.scrollContent}
-            showsVerticalScrollIndicator={false}
+          <Pressable
+            onPress={handleClose}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Close side menu"
+            style={({ pressed }) => [
+              styles.closeButton,
+              pressed && styles.closeButtonPressed,
+            ]}
           >
-            <View style={styles.navGroup}>
-              <DrawerLink
-                icon="trending-up-outline"
-                title="Progress & Check-Ins"
-                subtitle="Weight graph, measurements, photos & PRs"
-                onPress={onPressProgress}
-              />
-              <DrawerLink
-                icon="trophy-outline"
-                title="Challenge & Leaderboard"
-                subtitle="Monthly streak & consistency rankings"
-                onPress={onPressLeaderboard}
-              />
-              <DrawerLink
-                icon="notifications-outline"
-                title="Reminders & Settings"
-                subtitle="Daily workout, hydration & expiry alerts"
-                onPress={onPressSettings}
-              />
-            </View>
+            <Ionicons name="close" size={20} color={Colors.textPrimary} />
+          </Pressable>
+        </View>
 
-            <MembershipCard
-              subscription={profile?.subscription}
-              subscriptionState={subscriptionState}
-              onPressPlans={onPressPlans}
-              onCancelAutopay={onCancelAutopay}
-              cancellingAutopay={cancellingAutopay}
+        <ScrollView
+          style={styles.scroll}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+        >
+          <View style={styles.navGroup}>
+            <DrawerLink
+              icon="trending-up-outline"
+              title="Progress & Check-Ins"
+              subtitle="Weight graph, measurements, photos & PRs"
+              onPress={onPressProgress}
             />
+            <DrawerLink
+              icon="trophy-outline"
+              title="Challenge & Leaderboard"
+              subtitle="Raw PR rankings & monthly consistency"
+              onPress={onPressLeaderboard}
+            />
+            <DrawerLink
+              icon="notifications-outline"
+              title="Reminders & Settings"
+              subtitle="Daily workout, hydration & expiry alerts"
+              onPress={onPressSettings}
+            />
+          </View>
 
-            <BmiSummaryCard
-              profile={profile}
-              onPressEdit={onPressEditMetrics}
-            />
-          </ScrollView>
-        </Animated.View>
-      </View>
-    </Modal>
+          <MembershipCard
+            subscription={profile?.subscription}
+            subscriptionState={subscriptionState}
+            onPressPlans={onPressPlans}
+            onCancelAutopay={onCancelAutopay}
+            cancellingAutopay={cancellingAutopay}
+          />
+
+          <BmiSummaryCard
+            profile={profile}
+            onPressEdit={onPressEditMetrics}
+          />
+        </ScrollView>
+      </Animated.View>
+    </View>
   );
 });
 
@@ -236,8 +221,14 @@ function DrawerLink({
 }
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
+  overlayRoot: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 100,
+    elevation: 24,
   },
   backdrop: {
     position: 'absolute',
@@ -275,21 +266,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.md,
-  },
-  avatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: Colors.accentMuted,
-    borderWidth: 1,
-    borderColor: Colors.accentBorder,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarText: {
-    ...Typography.h3,
-    color: Colors.accent,
-    fontWeight: '800',
   },
   userTextWrap: {
     flex: 1,

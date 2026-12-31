@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AppButton } from '@/components/common/AppButton';
+import { Avatar } from '@/components/common/Avatar';
 import { Badge } from '@/components/common/Badge';
 import { Card } from '@/components/common/Card';
 import { ScreenContainer } from '@/components/common/ScreenContainer';
@@ -19,14 +20,16 @@ import {
   logoutUser,
   sendPasswordReset,
 } from '@/services/auth';
-import { updateUserMetrics } from '@/services/firestore';
+import { updateUserMetrics, updateUserProfilePhoto } from '@/services/firestore';
 import { calculateBmi, getBmiCategory, getBmiCategoryLabel } from '@/utils/bmi';
 import { getFriendlyErrorMessage } from '@/utils/errors';
+import { pickAndCompressProfilePhoto } from '@/utils/profilePhoto';
 
 export default function ProfileScreen() {
   const router = useRouter();
-  const { user, profile, isAdmin, refreshProfile } = useAuth();
+  const { user, profile, isAdmin, refreshProfile, patchProfileLocal } = useAuth();
   const [refreshing, setRefreshing] = useState(false);
+  const [updatingPhoto, setUpdatingPhoto] = useState(false);
 
   const [editingField, setEditingField] = useState<EditableProfileField | null>(
     null
@@ -136,14 +139,68 @@ export default function ProfileScreen() {
     ]);
   };
 
+  const handleChangePhoto = async () => {
+    if (!user?.uid || updatingPhoto) return;
+    setUpdatingPhoto(true);
+    try {
+      const dataUrl = await pickAndCompressProfilePhoto();
+      if (!dataUrl) return;
+      patchProfileLocal((prev) =>
+        prev ? { ...prev, photoUrl: dataUrl } : prev
+      );
+      await updateUserProfilePhoto(user.uid, profile, dataUrl);
+      void refreshProfile(true);
+      Alert.alert('Photo Saved', 'Your profile photo is synced to your account.');
+    } catch (error) {
+      void refreshProfile(true);
+      Alert.alert(
+        'Photo Upload Failed',
+        getFriendlyErrorMessage(error, 'Could not update profile photo.')
+      );
+    } finally {
+      setUpdatingPhoto(false);
+    }
+  };
+
+  const handleRemovePhoto = async () => {
+    if (!user?.uid || updatingPhoto || !profile?.photoUrl) return;
+    setUpdatingPhoto(true);
+    try {
+      patchProfileLocal((prev) => (prev ? { ...prev, photoUrl: '' } : prev));
+      await updateUserProfilePhoto(user.uid, profile, '');
+      void refreshProfile(true);
+    } catch (error) {
+      void refreshProfile(true);
+      Alert.alert(
+        'Error',
+        getFriendlyErrorMessage(error, 'Could not remove profile photo.')
+      );
+    } finally {
+      setUpdatingPhoto(false);
+    }
+  };
+
   return (
     <ScreenContainer refreshing={refreshing} onRefresh={handleRefresh}>
       <Card style={styles.heroCard}>
-        <View style={styles.avatar}>
-          <Text style={styles.avatarText}>
-            {displayName.charAt(0).toUpperCase()}
-          </Text>
-        </View>
+        <Pressable
+          onPress={() => void handleChangePhoto()}
+          disabled={updatingPhoto}
+          accessibilityRole="button"
+          accessibilityLabel="Change profile photo"
+          style={styles.avatarWrap}
+        >
+          <Avatar
+            name={displayName}
+            email={profile?.email || user?.email}
+            photoUrl={profile?.photoUrl}
+            size={68}
+            variant="solid"
+          />
+          <View style={styles.cameraBadge}>
+            <Ionicons name="camera" size={12} color={Colors.accentTextOn} />
+          </View>
+        </Pressable>
         <View style={styles.heroInfo}>
           <Text style={styles.name}>{displayName}</Text>
           <Text style={styles.email}>{email}</Text>
@@ -154,6 +211,31 @@ export default function ProfileScreen() {
             />
             {user?.uid ? (
               <Badge label={`UID ${user.uid.slice(0, 8)}`} tone="neutral" />
+            ) : null}
+          </View>
+          <View style={styles.photoActionsRow}>
+            <Pressable
+              onPress={() => void handleChangePhoto()}
+              disabled={updatingPhoto}
+              style={styles.photoActionPill}
+            >
+              <Ionicons name="images-outline" size={13} color={Colors.accent} />
+              <Text style={styles.photoActionText}>
+                {updatingPhoto
+                  ? 'Saving...'
+                  : profile?.photoUrl
+                  ? 'Change Photo'
+                  : 'Add Photo'}
+              </Text>
+            </Pressable>
+            {profile?.photoUrl ? (
+              <Pressable
+                onPress={() => void handleRemovePhoto()}
+                disabled={updatingPhoto}
+                style={styles.photoRemovePill}
+              >
+                <Text style={styles.photoRemoveText}>Remove</Text>
+              </Pressable>
             ) : null}
           </View>
         </View>
@@ -325,17 +407,56 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: Spacing.lg,
   },
-  avatar: {
-    width: 64,
-    height: 64,
-    borderRadius: Radius.lg,
+  avatarWrap: {
+    position: 'relative',
+  },
+  cameraBadge: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
     backgroundColor: Colors.accent,
+    borderWidth: 2,
+    borderColor: Colors.surface,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avatarText: {
-    ...Typography.hero,
-    color: Colors.accentTextOn,
+  photoActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.xs,
+    marginTop: 6,
+  },
+  photoActionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: Spacing.sm + 2,
+    paddingVertical: 5,
+    borderRadius: Radius.pill,
+    backgroundColor: Colors.accentMuted,
+    borderWidth: 1,
+    borderColor: Colors.accentBorder,
+  },
+  photoActionText: {
+    ...Typography.caption,
+    fontSize: 12,
+    color: Colors.accent,
+    fontWeight: '700',
+  },
+  photoRemovePill: {
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 5,
+    borderRadius: Radius.pill,
+    backgroundColor: Colors.surfaceElevated,
+  },
+  photoRemoveText: {
+    ...Typography.caption,
+    fontSize: 12,
+    color: Colors.textSecondary,
+    fontWeight: '600',
   },
   heroInfo: {
     flex: 1,
